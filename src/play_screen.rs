@@ -88,6 +88,7 @@ use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -106,6 +107,7 @@ use crate::daily;
 use crate::effects;
 use crate::end_page::{self, Do, End, EndPage};
 use crate::engraver::{self, Engraved};
+use crate::events::{self, Announcer, Events, Moment, What, Why};
 use crate::excerpt::{Excerpt, ExcerptView};
 use crate::falling::{self, Bubble, Guide, HandsOver, Said as Of, faded};
 use crate::hand::Board;
@@ -115,6 +117,7 @@ use crate::instruction::{self, Going, Guided, Now, Press, Put};
 use crate::judge::Grade;
 use crate::keyboard::{Keyboard, Lights};
 use crate::ladder::{CLEAN_RUNS, Ladder, STEPS};
+use crate::last_writes;
 use crate::library::{self, Library, Piece};
 use crate::midi_in::{self, Attached, MidiIn, Pedal, Played};
 use crate::midi_out::{PortInfo, Ports};
@@ -329,6 +332,12 @@ const LOW: Pixels = px(720.);
 /// The least a window leaves under the system played for what the numbers are to be said over the
 /// falling notes: with less, it would hide those asked.
 const FINGERS_ROOM: Pixels = px(440.);
+
+/// The least height of the falling notes and their keyboard under a score, which is drawn smaller for
+/// them to have it. The tallest scores go over nearly the whole keyboard: from there, its keys are high
+/// enough for a hand to be drawn on them (`hand_view.rs`), and about three seconds of notes are seen
+/// over them.
+const NOTES_LEAST: f32 = 104.;
 
 /// What the panel says of hands kept that do not fit the piece.
 const HANDS_UNFIT: &str =
@@ -960,6 +969,12 @@ pub struct PlayScreen {
     /// Whether a keyboard is listened to, for the wait.
     midi_in: MidiIn,
     focus: FocusHandle,
+    /// What happens here, announced; none before the piece is read, nor where nothing is.
+    announcer: Option<Announcer>,
+    /// Whether the window is closing.
+    closing: bool,
+    /// When the repeat that is over ended, until it is announced.
+    repeated: Option<Moment>,
     /// What the saves asked for from now on wait for before they write: its closing.
     #[cfg(test)]
     held: Option<async_channel::Receiver<()>>,
@@ -1050,6 +1065,21 @@ fn kept_progress(store: Option<Store>, id: Option<String>, cx: &mut App) -> Task
         }
         store.load(&id)
     })
+}
+
+/// How often the practice is looked at, to be over for want of a key: it says when it was itself.
+const IDLE_LOOK: Duration = Duration::from_secs(5);
+
+/// After a repeat is stopped, how long before it is announced: the last keys struck for it are heard by
+/// then, however late.
+const LATE_KEYS: Duration = Duration::from_secs(1);
+
+/// The recorded session, once what was played until now is written.
+fn session(state: &State, cx: &App) -> Option<Receiver<String>> {
+    match state {
+        State::Ready(ready) => ready.transport.read(cx).session(),
+        _ => None,
+    }
 }
 
 impl EventEmitter<Back> for PlayScreen {}
@@ -1155,9 +1185,23 @@ impl PlayScreen {
         let attached = midi_in.attach(struck.clone());
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
-            this.update(cx, |this, cx| this.look_at_the_end(cx)).ok();
+            this.update(cx, |this, cx| {
+                this.closing = true;
+                this.look_at_the_end(cx);
+            })
+            .ok();
             true
         });
+        cx.on_release(|this, cx| {
+            let why = if this.closing { Why::Closed } else { Why::Left };
+            this.end_practice(why, cx);
+        })
+        .detach();
+        cx.on_app_quit(|this, cx| {
+            this.end_practice(Why::Closed, cx);
+            async {}
+        })
+        .detach();
         let arrivals = cx.spawn(async move |this, cx| {
             while let Ok(arrival) = arrivals.recv().await {
                 let shown = this.update(cx, |this, cx| match arrival {
@@ -1233,6 +1277,9 @@ impl PlayScreen {
             unsaved: Vec::new(),
             midi_in: midi_in.clone(),
             focus,
+            announcer: None,
+            closing: false,
+            repeated: None,
             #[cfg(test)]
             held: None,
         }
@@ -1281,16 +1328,23 @@ impl PlayScreen {
         // notes were asked.
         if self.warming.is_some() && played.velocity > 0 {
             self.read_key(played, cx);
+            self.announce_key(cx);
         } else if played.velocity > 0 && self.waits_to_start(cx) {
             // The step waits for its first key: this one starts it, then is played.
             self.play_or_pause(cx);
             let this = cx.weak_entity();
             cx.defer(move |cx| {
-                this.update(cx, |this, cx| this.tell_first_key(played, cx))
-                    .ok();
+                this.update(cx, |this, cx| {
+                    this.tell_first_key(played, cx);
+                    this.announce_key(cx);
+                })
+                .ok();
             });
         } else {
             self.tell_key(played, cx);
+            if played.velocity > 0 {
+                self.announce_key(cx);
+            }
         }
         if played.velocity > 0 {
             // The first key struck opens the output, if nothing did yet; the next ones are heard.
@@ -1300,6 +1354,92 @@ impl PlayScreen {
             }
         }
         cx.notify();
+    }
+
+    /// The piece is open: it is announced, and what happens to it from now on.
+    fn announce_piece(&mut self, cx: &mut Context<Self>) {
+        let Some(events) = cx.try_global::<Events>().cloned() else {
+            return;
+        };
+        let library = self.opening.library.as_ref();
+        let piece = library.map(|(_, piece)| piece.id.clone());
+        self.announcer = Some(Announcer::opened(events, piece, Moment::now()));
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(IDLE_LOOK).await;
+                let looked = this.update(cx, |this, cx| {
+                    if let Some(announcer) = &mut this.announcer {
+                        announcer.look(Moment::now(), || session(&this.state, cx));
+                    }
+                });
+                if looked.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// A key was struck, once it was handed to the recorder.
+    fn announce_key(&mut self, cx: &App) {
+        if let Some(announcer) = &mut self.announcer {
+            announcer.key(Moment::now(), || session(&self.state, cx));
+        }
+    }
+
+    /// A run or a step done `at`, which `saved` says to be kept.
+    fn announce(&self, at: Moment, what: What, saved: Option<Receiver<()>>, cx: &App) {
+        if let Some(announcer) = &self.announcer {
+            announcer.done(at, what, || session(&self.state, cx), saved);
+        }
+    }
+
+    /// A repeat that is over is announced once its last keys are heard, or before he does anything else.
+    fn look_at_the_repeat(&mut self, cx: &mut Context<Self>) {
+        let State::Ready(ready) = &self.state else {
+            return;
+        };
+        let transport = ready.transport.read(cx);
+        if !transport.has_repeat() {
+            return;
+        }
+        if transport.learned().is_none() {
+            self.announce_repeat(cx);
+        } else if self.repeated.is_none() {
+            let now = Moment::now();
+            self.repeated = Some(now);
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(LATE_KEYS).await;
+                this.update(cx, |this, cx| {
+                    // Not another one, over since.
+                    if this.repeated.is_some_and(|at| at.up == now.up) {
+                        this.announce_repeat(cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
+    }
+
+    fn announce_repeat(&mut self, cx: &mut App) {
+        let at = self.repeated.take().unwrap_or_else(Moment::now);
+        let State::Ready(ready) = &self.state else {
+            return;
+        };
+        let repeat = ready
+            .transport
+            .update(cx, |transport, _| transport.take_repeat());
+        if let Some(what) = repeat {
+            self.announce(at, what, None, cx);
+        }
+    }
+
+    fn end_practice(&mut self, why: Why, cx: &mut App) {
+        self.announce_repeat(cx);
+        if let Some(announcer) = &mut self.announcer {
+            announcer.over(Moment::now(), why, || session(&self.state, cx));
+        }
     }
 
     /// The transport hears the key that started a step, unless its first note is still far, after a rest
@@ -1403,6 +1543,7 @@ impl PlayScreen {
         self.hands_unfit = loaded.unfit;
         self.put(player, loaded.score, loaded.passages, at, play, cx);
         self.record(loaded.file, loaded.written, cx);
+        self.announce_piece(cx);
         if let Some(asked) = self.opening.notes.take() {
             self.back_to_notes(asked, cx);
         }
@@ -1504,6 +1645,7 @@ impl PlayScreen {
             this.tell_rail(cx);
             this.tell_keyboard(cx);
             this.tell_music(cx);
+            this.look_at_the_repeat(cx);
             if this.end_main(cx).is_some() || this.learned(cx) {
                 // What was open over the piece as it ended is not there under the page of the end.
                 this.panel = None;
@@ -1523,7 +1665,8 @@ impl PlayScreen {
             this.keep_practice(*choice, cx);
         });
         let ended = cx.subscribe(&transport, |this, _, ended: &Ended, cx| {
-            this.keep_run(&ended.0, &ended.1, cx);
+            let saved = this.keep_run(&ended.0, &ended.1, cx);
+            this.announce(Moment::now(), ended.2.clone(), saved, cx);
         });
         let flashes = transport.read(cx).flashes().clone();
         let score = score.map(|score| {
@@ -2377,7 +2520,15 @@ impl PlayScreen {
             Ask::Drive(drive) => transport.update(cx, |transport, cx| transport.drive(drive, cx)),
             Ask::Hear(drive) => transport.update(cx, |transport, cx| transport.hear(drive, cx)),
             Ask::Pause => transport.update(cx, Transport::pause),
-            Ask::Keep { passage, step } => self.keep_step(passage, *step, cx),
+            Ask::Keep { passage, step } => {
+                let passed = self.progress.ladder.get(passage);
+                let again = passed.is_some_and(|passed| passed.contains(step));
+                let saved = self.keep_step(passage, *step, cx);
+                if let (false, Some(bars)) = (again, self.bars_of(passage, cx)) {
+                    let what = What::StepPassed { bars, step: *step };
+                    self.announce(Moment::now(), what, Some(saved), cx);
+                }
+            }
             Ask::Whole => transport.update(cx, Transport::play_whole),
             Ask::Leave => transport.update(cx, Transport::leave_ladder),
         }
@@ -2425,7 +2576,7 @@ impl PlayScreen {
     /// Saves something with `write`, off the main thread, then hands what it says to `saved`; a
     /// failure is said in the header, as `what`, or in a toast once the screen is gone. The saves
     /// may be heard in any order: an older one changes nothing of what a newer one said. The app
-    /// quitting waits for it, for as long as GPUI lets it.
+    /// quitting waits for it, once its window is gone (`last_writes.rs`).
     fn save<T: Send + 'static>(
         &mut self,
         what: Unsaved,
@@ -2452,7 +2603,7 @@ impl PlayScreen {
         });
         #[cfg(test)]
         let held = self.held.clone();
-        let written = cx.background_executor().spawn(async move {
+        let write = async move {
             let _writing = writing;
             #[cfg(test)]
             tests::let_go(held).await;
@@ -2464,10 +2615,11 @@ impl PlayScreen {
                 (error, anew)
             });
             Some((number, written))
-        });
+        };
+        let written = last_writes::spawn(write, cx);
         cx.spawn(async move |this, cx| {
             let _quit = quit;
-            let Some((number, written)) = written.await else {
+            let Ok(Some((number, written))) = written.recv().await else {
                 return;
             };
             let mut highest = heard.get();
@@ -2530,21 +2682,36 @@ impl PlayScreen {
         self.unsaved.retain(|(unsaved, _)| *unsaved != what);
     }
 
-    /// A step passed: in the piece's progress, and kept off the main thread.
-    fn keep_step(&mut self, passage: &str, step: u32, cx: &mut Context<Self>) {
+    /// The bars of the passage `id`, as they are announced.
+    fn bars_of(&self, id: &str, cx: &App) -> Option<events::Bars> {
+        let State::Ready(ready) = &self.state else {
+            return None;
+        };
+        let mut passages = ready.passages.iter().flatten();
+        let measures = &passages.find(|passage| passage.id() == id)?.measures;
+        let names = ready.transport.read(cx).names();
+        let last = measures.end.saturating_sub(1);
+        Some(events::Bars::of(names, measures.start, last))
+    }
+
+    /// A step passed: in the piece's progress, and kept off the main thread. What it gives says that it
+    /// is saved.
+    fn keep_step(&mut self, passage: &str, step: u32, cx: &mut Context<Self>) -> Receiver<()> {
         self.progress.pass_step(passage, step);
         let passed = self.steps.entry((passage.to_owned(), step));
         passed.or_insert_with(progress::now_ms);
-        self.keep_steps(cx);
+        self.keep_steps(cx)
     }
 
-    /// Keeps the steps passed that are not saved yet, those that failed before included.
-    fn keep_steps(&mut self, cx: &mut Context<Self>) {
+    /// Keeps the steps passed that are not saved yet, those that failed before included. What it gives
+    /// says that they are.
+    fn keep_steps(&mut self, cx: &mut Context<Self>) -> Receiver<()> {
+        let (written, saved) = channel();
         let (Some((_, piece)), Some(store)) = (&self.opening.library, self.store.clone()) else {
-            return;
+            return saved;
         };
         if self.steps.is_empty() {
-            return;
+            return saved;
         }
         let (id, steps) = (piece.id.clone(), self.steps.clone());
         let number = self.next_save(Unsaved::Step);
@@ -2553,22 +2720,30 @@ impl PlayScreen {
             move || {
                 let passed = steps.iter().map(|(step, at)| (step, Some(*at)));
                 let kept = store.pass_steps_at(&id, passed);
+                if kept.is_ok() {
+                    written.send(()).ok();
+                }
                 Some((number, kept.map(|()| steps)))
             },
             |this, kept| this.steps.retain(|step, _| !kept.contains_key(step)),
             cx,
         );
+        saved
     }
 
     /// A run ended: added to the piece's progress, and kept off the main thread. What it did to
     /// the progress kept (a new best) is what its end says, once it is; none for a file that is not
-    /// a piece of the library, which keeps nothing.
-    fn keep_run(&mut self, summary: &Summary, over: &sessions::Over, cx: &mut Context<Self>) {
+    /// a piece of the library, which keeps nothing. What it gives says that it is saved.
+    fn keep_run(
+        &mut self,
+        summary: &Summary,
+        over: &sessions::Over,
+        cx: &mut Context<Self>,
+    ) -> Option<Receiver<()>> {
         self.outcome = None;
         self.runs += 1;
-        let Some((_, piece)) = &self.opening.library else {
-            return;
-        };
+        let (_, piece) = self.opening.library.as_ref()?;
+        let (written, saved) = channel();
         let id = piece.id.clone();
         let run = Run::of(summary, over.at);
         let how = over.how.clone();
@@ -2577,13 +2752,19 @@ impl PlayScreen {
             self.saved(Unsaved::Run);
             let said = "This run was not saved: Gamme found no home folder to keep it in.";
             self.unsaved.push((Unsaved::Run, said.into()));
-            return;
+            return Some(saved);
         };
         let ended = self.runs;
         let number = self.next_save(Unsaved::Run);
         self.save(
             Unsaved::Run,
-            move || Some((number, store.record_played(&id, run, how.as_ref()))),
+            move || {
+                let kept = store.record_played(&id, run, how.as_ref());
+                if kept.is_ok() {
+                    written.send(()).ok();
+                }
+                Some((number, kept))
+            },
             move |this, outcome| {
                 // Another may have ended while this one was written.
                 if this.runs == ended {
@@ -2593,6 +2774,7 @@ impl PlayScreen {
             cx,
         );
         self.keep_steps(cx);
+        Some(saved)
     }
 
     /// The hands played and the wait, kept with the piece, off the main thread: only the latest
@@ -4465,13 +4647,28 @@ impl PlayScreen {
         // The hands say it better.
         let fingers = self.hands_over.is_none() && first && roomy;
         let fingers = fingers && (said.piano || !said.plays) && numbered();
+        // By the window alone: the score never changes size with what is said over it.
+        let left = play_view::music_room(window) - NOTES_LEAST;
+        let strip = ready.score.clone().filter(|_| self.view == View::Both);
+        let strip = strip.filter(|_| !self.crowded(ready, window));
+        let strip = strip.map(|score| {
+            let high = score.read(cx).strip_within(left, window);
+            score.update(cx, |score, _| score.give(Some(high)));
+            let strip = div().h(high).child(score);
+            // The parts' hands take their room from the score too.
+            match self.hands_open {
+                true => strip.min_h_0(),
+                false => strip.flex_none(),
+            }
+        });
+        let least = if self.hands_open { NOTES_LEAST } else { 0. };
         let notes = || {
             let guide = self.guide_on_the_notes(ready, &said, wrong, cx);
             div()
                 .id("play-notes")
                 .relative()
                 .flex_1()
-                .min_h_0()
+                .min_h(px(least))
                 .border_t_1()
                 .border_color(p.line)
                 .child(faded(
@@ -4491,13 +4688,9 @@ impl PlayScreen {
                 .test_support()
         };
         let body = div().flex_1().min_h_0().flex().flex_col();
-        let body = match (self.view, ready.score.clone()) {
-            (View::Both, Some(score)) if !self.crowded(ready, window) => {
-                let high = score.read(cx).strip_height(window);
-                body.child(div().flex_none().h(high).child(score))
-                    .child(notes())
-            }
-            (View::Both | View::Score, Some(score)) => {
+        let body = match (strip, self.view, ready.score.clone()) {
+            (Some(strip), ..) => body.child(strip).child(notes()),
+            (None, View::Both | View::Score, Some(score)) => {
                 let named = self.passage_named(ready, true, cx);
                 let alone = div().relative().flex_1().min_h_0();
                 let said = self.message_shown(cx);
@@ -4604,6 +4797,9 @@ impl PlayScreen {
             .h(px(air.pick(NOTES_KEYS)))
             .child(keys)
             .test_support();
+        if let Some(score) = &ready.score {
+            score.update(cx, |score, _| score.give(None));
+        }
         let sheet = div().size_full().children(ready.score.clone());
         let (sheet, keys) = (sheet.into_any_element(), keys.into_any_element());
         notes_view::question(on, sheet, keys, &ask, window, cx)
@@ -4890,8 +5086,8 @@ mod tests {
     };
 
     use super::{
-        Anew, Back, ClockHead, HANDS_UNFIT as UNFIT, Kept, Loaded, MESSAGE_SHOWN, MakePlayer, Open,
-        Opening, PlayScreen, State, Strayed, Unsaved, View, kept_progress,
+        Anew, Back, ClockHead, HANDS_UNFIT as UNFIT, Kept, Loaded, MESSAGE_SHOWN, MakePlayer,
+        NOTES_LEAST, Open, Opening, PlayScreen, State, Strayed, Unsaved, View, kept_progress,
     };
     use crate::aid;
     use crate::clock::{Clock, Wait};
@@ -4902,12 +5098,14 @@ mod tests {
     use crate::effects;
     use crate::end_page::Do;
     use crate::engraver::{Engraved, Engraver};
+    use crate::events::testing::{Heard, NEVER};
     use crate::falling::{
         self, PASSAGE_ROOM, fingers_written, hands_written, key_fill, key_names_written, note_fill,
     };
     use crate::hand_view;
     use crate::instruction::Press;
     use crate::judge::Grade;
+    use crate::last_writes;
     use crate::library::{self, Library};
     use crate::midi_in::{MidiIn, Pedal, Played};
     use crate::midi_out::testing::FakePorts;
@@ -6931,6 +7129,21 @@ mod tests {
         assert_eq!(table.store.load(&table.id).history.len(), 2);
     }
 
+    /// GPUI's own wait is over before the disk answers: the process stays for the run.
+    #[gpui_kit::test]
+    fn a_run_not_saved_yet_once_the_app_is_gone_is_waited_for(cx: &mut TestAppContext) {
+        let mut table = at_the_end_of_a_whole_run(cx);
+        let hold = table.hold_saves();
+        table.tick();
+        table.quit();
+        assert!(table.store.load(&table.id).history.is_empty());
+        assert!(!last_writes::wait(Duration::ZERO), "the run is lost");
+        drop(hold);
+        table.cx.run_until_parked();
+        assert!(last_writes::wait(Duration::ZERO));
+        assert_eq!(table.store.load(&table.id).history.len(), 1);
+    }
+
     /// The piece left by `leave`, its run written only once the home screen has read the stars:
     /// they are the new ones there all the same, with nothing else done.
     fn new_stars_at_home(
@@ -7035,6 +7248,125 @@ mod tests {
         table.run_but_its_last_tick(false, Duration::ZERO);
         assert_eq!(table.clean(), 2, "not seen yet");
         table
+    }
+
+    /// What is announced from now on, to nobody but the test.
+    fn announcing(cx: &mut TestAppContext) -> Heard {
+        let heard = Heard::new();
+        cx.update(|cx| cx.set_global(heard.events.clone()));
+        heard
+    }
+
+    #[gpui_kit::test]
+    fn a_run_played_then_the_window_closed_are_announced_with_their_session(
+        cx: &mut TestAppContext,
+    ) {
+        let heard = announcing(cx);
+        let mut table = played_whole(before_a_whole_run(cx).recorded());
+        table.cx.simulate_close();
+        table.quit();
+        let told = heard.finish();
+        let names: Vec<_> = told.iter().map(|(name, _)| *name).collect();
+        let expected = [
+            "PieceOpened",
+            "PracticeStarted",
+            "RunEnded",
+            "PracticeEnded",
+        ];
+        assert_eq!(names, expected);
+        let run = &told[2].1;
+        assert_eq!((&run["from_bar"], &run["to_bar"]), (&1.into(), &8.into()));
+        assert_eq!(
+            (&run["hands"], &run["speed"]),
+            (&"both".into(), &100.into())
+        );
+        assert_eq!(run["accuracy"], 100);
+        assert_eq!(told[3].1["reason"], "closed");
+        // The session is the one there is on the disk.
+        let session = run["session"].as_str().expect("it is recorded");
+        let file = table.home.path().join("data/sessions");
+        assert!(file.join(format!("{session}.jsonl")).is_file(), "{session}");
+        for (name, data) in &told {
+            assert_eq!(data["piece"], table.id.as_str(), "{name}");
+            let same = data["session"] == session;
+            assert_eq!(same, *name != "PieceOpened", "{name}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_step_passed_as_the_piece_is_left_is_announced_once_it_is_saved(cx: &mut TestAppContext) {
+        let heard = announcing(cx);
+        let mut table = as_a_step_is_passed(cx);
+        let hold = table.hold_saves();
+        let mut over = table.over_home();
+        over.left(|over| over.cx.update(|window, cx| window.click("play-back", cx)));
+        // Time enough for one that waits for nothing to be sent.
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!heard.so_far().contains(&"StepPassed"), "not saved yet");
+        drop(hold);
+        over.cx.run_until_parked();
+        assert_step_kept(&over.store, &over.id);
+        let told = heard.finish();
+        let step = &told[2];
+        assert_eq!(step.0, "StepPassed");
+        assert_eq!(
+            (&step.1["from_bar"], &step.1["to_bar"]),
+            (&1.into(), &4.into())
+        );
+        assert_eq!(step.1["step"], 0);
+        assert_eq!((told.len(), told[3].0), (4, "PracticeEnded"));
+        assert_eq!(told[3].1["reason"], "left");
+    }
+
+    #[gpui_kit::test]
+    fn bars_repeated_are_a_run_once_they_are_over_not_at_each_turn(cx: &mut TestAppContext) {
+        let heard = announcing(cx);
+        let mut table = at_an_end_with_hard_bars(cx, false);
+        table.press("space");
+        for _ in 0..3 {
+            round(&mut table, false);
+        }
+        assert!(table.has("play-passed"));
+        table.tick();
+        table.quit();
+        let told = heard.finish();
+        let runs: Vec<_> = told
+            .iter()
+            .filter(|(name, _)| *name == "RunEnded")
+            .collect();
+        assert_eq!(runs.len(), 2, "{told:?}");
+        // Bars 2, 5 and 8, at half speed.
+        let rework = &runs[1].1;
+        assert_eq!(
+            (&rework["from_bar"], &rework["to_bar"]),
+            (&2.into(), &8.into())
+        );
+        assert_eq!(rework["speed"], 50);
+    }
+
+    #[gpui_kit::test]
+    fn a_repeat_is_announced_once_its_last_keys_are_heard(cx: &mut TestAppContext) {
+        let heard = announcing(cx);
+        let mut table = at_an_end_with_hard_bars(cx, false);
+        table.press("space");
+        for _ in 0..3 {
+            round(&mut table, false);
+        }
+        assert!(table.has("play-passed"));
+        let runs = || {
+            let told = heard.so_far();
+            told.iter().filter(|name| **name == "RunEnded").count()
+        };
+        // Time enough for one that waits for nothing to be sent.
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(runs() < 2, "a last key may still come");
+        table.cx.executor().advance_clock(super::LATE_KEYS);
+        table.cx.run_until_parked();
+        let started = Instant::now();
+        while runs() < 2 {
+            assert!(started.elapsed() < NEVER, "not announced");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// Its notes are all played, but the passage is not over.
@@ -7473,8 +7805,8 @@ mod tests {
         (folder, turn)
     }
 
-    /// The app quits, the other window letting go of its turn a moment later: how many notes each
-    /// session of `id` has at once.
+    /// The app quits, the other window letting go of its turn after three times what GPUI waits: how many
+    /// notes each session of `id` has once the process would end.
     fn kept_at_the_quit(
         cx: &mut VisualTestContext,
         folder: &tempfile::TempDir,
@@ -7485,12 +7817,13 @@ mod tests {
         let store = sessions::Store::at(folder.path().to_owned());
         assert!(store.past(id, None, |ms| ms).unwrap().sessions.is_empty());
         let turn = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(30));
+            std::thread::sleep(Duration::from_millis(600));
             turn.unlock().unwrap();
         });
         // As [`Table::quit`].
         cx.executor().set_block_on_ticks(1000..=1000);
         cx.cx.update(|cx| cx.shutdown());
+        last_writes::wait(Duration::from_secs(60));
         let past = store.past(id, None, |ms| ms).unwrap().sessions;
         let notes = past.iter().map(|it| store.session(id, &it.name));
         let notes = notes.map(|it| it.unwrap().notes.len()).collect();
@@ -12058,6 +12391,108 @@ mod tests {
 
     /// The sizes every control is in reach at.
     const SIZES: [(f32, f32); 3] = [(1100., 700.), (1100., 560.), (900., 560.)];
+
+    /// The published pieces, laid out and not drawn.
+    #[gpui_kit::test]
+    fn no_piece_squeezes_the_keyboard_nor_is_cut(cx: &mut TestAppContext) {
+        let scores = Path::new(env!("CARGO_MANIFEST_DIR")).join("pieces/scores");
+        let pieces = std::fs::read_dir(scores).unwrap();
+        let mut pieces: Vec<_> = pieces.map(|entry| entry.unwrap().path()).collect();
+        pieces.sort();
+        assert!(!pieces.is_empty());
+        let mut table = Table::open_fixture(cx, "three-staves.musicxml", &[]);
+        let folder = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(folder.path().join("gamme")));
+        let (mut squeezed, mut cut, mut smaller) = (Vec::new(), Vec::new(), Vec::new());
+        for piece in pieces {
+            let name = piece.file_name().unwrap().to_str().unwrap();
+            let bytes = std::fs::read(&piece).unwrap();
+            let (_, score) = crate::piece_file::read_untrusted(name, &bytes).unwrap();
+            let written = folder.path().join("piece.musicxml");
+            std::fs::write(&written, score).unwrap();
+            let loaded = Loaded::engraved(engraver.engrave(&written).unwrap(), None).unwrap();
+            table.screen.update(table.cx, |screen, cx| {
+                screen.view = View::Both;
+                screen.ready(loaded, 0., false, cx);
+                if let State::Ready(ready) = &screen.state {
+                    let score = ready.score.as_ref().expect("it has a score");
+                    score.update(cx, |score, _| score.leave_undrawn());
+                }
+                cx.notify();
+            });
+            let score = table.score_view();
+            for (width, height) in SIZES {
+                table.fit(width, height);
+                // The room it has is known a frame later.
+                table.cx.update(|window, _| window.refresh());
+                table.cx.run_until_parked();
+                let at = format!("{name} at {width}x{height}");
+                let notes = f32::from(table.bounds("play-notes").size.height);
+                if notes < NOTES_LEAST {
+                    squeezed.push(format!("{at}: {notes}"));
+                }
+                let strip = f32::from(table.bounds("score-scroll").size.height);
+                let (system, share) = table.cx.update(|window, cx| score.read(cx).drawn(window));
+                if system > strip + 0.5 {
+                    cut.push(format!("{at}: {system} in {strip}"));
+                }
+                // What is said over it may be a row shorter than the longest.
+                if share < 0.999 && notes > NOTES_LEAST + 30. {
+                    smaller.push(format!("{at}: {share} over {notes}"));
+                }
+            }
+        }
+        assert!(squeezed.is_empty(), "{}: {squeezed:#?}", squeezed.len());
+        assert!(cut.is_empty(), "{}: {cut:#?}", cut.len());
+        assert!(smaller.is_empty(), "for nothing: {smaller:#?}");
+    }
+
+    /// Three staves, which leave too little to the keyboard in the lower windows.
+    #[gpui_kit::test]
+    fn a_tall_score_keeps_its_size_whatever_is_said_and_wherever_it_is(cx: &mut TestAppContext) {
+        dressed(cx);
+        let home = tempfile::tempdir().unwrap();
+        let library = Library::at(home.path().join("library"));
+        library.import(&fixture("three-staves.musicxml")).unwrap();
+        // An output that opens: why there is none is said in a line the falling notes make room for.
+        let mut table = Table::reopen_on(cx, home, Arc::new(Deviceless::default()));
+        for (width, height) in SIZES {
+            table.resize(width, height);
+            table.click("play-guide");
+            table.settle();
+            let size = |table: &mut Table<'_>, what: &str| {
+                let (view, line) = (table.bounds("score-scroll"), table.bounds("score-cursor"));
+                assert!(
+                    view.top() <= line.top() && line.bottom() <= view.bottom(),
+                    "{what}, {width}x{height}: {line:?} in {view:?}"
+                );
+                let notes = table.bounds("play-notes").size.height;
+                assert!(
+                    notes >= px(NOTES_LEAST),
+                    "{what}, {width}x{height}: {notes:?}"
+                );
+                (view.size, table.bounds(("score-page", 0_usize)).size)
+            };
+            size(&mut table, "guided");
+            // The fingers of other hands take another height: the same ones from here.
+            table.click("rail-leave");
+            table.click("transport-hands-both");
+            table.settle();
+            let before = size(&mut table, "on his own");
+            table.press("a");
+            table.press("b");
+            table.settle();
+            assert_eq!(size(&mut table, "repeating"), before);
+            table.press("l");
+            table.press("space");
+            table.sounds();
+            table.go_to(3. * MEASURE);
+            table.settle();
+            assert_eq!(size(&mut table, "playing"), before);
+            table.press("space");
+            assert!(!table.playing());
+        }
+    }
 
     #[gpui_kit::test]
     fn every_control_is_in_reach_at_every_size(cx: &mut TestAppContext) {

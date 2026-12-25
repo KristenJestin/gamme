@@ -27,6 +27,9 @@
 //!   file, a file in its folder. It is not repaired. What is no session's file by its name or its
 //!   kind (a link, a pipe) is not looked at.
 //!
+//! - **Gamme quitting** waits for what is left to write, out of sight and for a bounded time
+//!   (`last_writes.rs`): past it, the session is cut as by a crash.
+//!
 //! [`Recorder`] is what the play screen has: it only hands what happens to a thread of its own, and
 //! never waits for the disk.
 
@@ -46,7 +49,7 @@ use crate::judge::{Early, Grade, Judgement};
 use crate::practice::Playing;
 use crate::progress::How;
 use crate::timeline::Hand;
-use crate::{config, library, paths};
+use crate::{config, last_writes, library, paths};
 
 /// The format this version writes.
 pub const FORMAT: u64 = 1;
@@ -266,6 +269,8 @@ enum What {
         run: u32,
         ended: u64,
     },
+    /// The session's id is asked, once all that was told before is written.
+    Asked(mpsc::Sender<String>),
     /// The piece is left, or Gamme: the session is over once the rest is written.
     Left,
 }
@@ -345,7 +350,7 @@ impl Said {
             What::Bar(measure) => Line::Bar { at, measure },
             What::Note(note) => Line::Note(Note { at, ..note }),
             What::Run { run, ended } => Line::Run { at, run, ended },
-            What::Left => return None,
+            What::Asked(_) | What::Left => return None,
         })
     }
 }
@@ -422,12 +427,14 @@ impl Recorder {
         let writer = Writer::new(store, about.clone(), setting.clone())?;
         let (said, heard) = mpsc::channel();
         let (writing, over) = async_channel::bounded(1);
+        // From now on: what is told may be waiting to be written at any moment.
+        let last = last_writes::writing();
         std::thread::Builder::new()
             .name("sessions".into())
             .spawn(move || {
                 // Closed after the writer is gone, and with it the lock of its file: a session that
                 // begins then finds this one over.
-                let _writing = writing;
+                let _writing = (writing, last);
                 writer.run(&heard, every);
             })?;
         Ok(Self {
@@ -567,6 +574,14 @@ impl Recorder {
         Over { at, how }
     }
 
+    /// Gives the session's id, as the command line takes it, once what was told until now is on the
+    /// disk; closed without a word when there is no session, or it could not be written.
+    pub fn written(&self) -> mpsc::Receiver<String> {
+        let (ask, answer) = mpsc::channel();
+        self.say(Instant::now(), What::Asked(ask));
+        answer
+    }
+
     /// What is closed once the recorder is gone and all of it is written, or was tried for
     /// [`LAST_TRY`].
     pub fn over(&self) -> async_channel::Receiver<()> {
@@ -581,6 +596,8 @@ impl Recorder {
 
 /// The file being written.
 struct Open {
+    /// `<piece>/<file>`, without its extension.
+    id: String,
     file: fs::File,
     began: Instant,
     /// What is written of it for sure: what a write that failed left after it is written over.
@@ -772,9 +789,12 @@ impl Writer {
                 }
             }
         }
+        let open = self.open.as_ref().filter(|open| !open.is_erased());
         for said in self.said.drain(..count) {
-            if let What::Setting(setting) = said.what {
-                self.setting = setting;
+            match (said.what, open) {
+                (What::Setting(setting), _) => self.setting = setting,
+                (What::Asked(ask), Some(open)) => _ = ask.send(open.id.clone()),
+                _ => {}
             }
         }
         Ok(())
@@ -844,10 +864,16 @@ impl Writer {
             }
             open.add(&lines)?;
             for said in self.said.drain(..count) {
-                open.last = said.stamp;
-                if let What::Setting(setting) = said.what {
-                    self.setting = setting;
+                match said.what {
+                    // Nothing was played.
+                    What::Asked(ask) => {
+                        ask.send(open.id.clone()).ok();
+                        continue;
+                    }
+                    What::Setting(setting) => self.setting = setting,
+                    _ => {}
                 }
+                open.last = said.stamp;
             }
             if ends {
                 self.open = None;
@@ -1396,7 +1422,9 @@ impl Store {
                 Err(error) => return Err(error),
             }
         };
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
         let mut open = Open {
+            id: format!("{}/{name}", about.piece),
             file,
             began: began.at,
             len: 0,
@@ -1653,6 +1681,28 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let store = Store::at(home.path().join("gamme/sessions"));
         (home, store)
+    }
+
+    #[test]
+    fn the_session_is_named_once_it_is_on_the_disk() {
+        let (_home, store) = store();
+        let mut recorder = Recorder::start(store.clone(), about(ID), both()).unwrap();
+        // Nothing is played: there is none to name.
+        let nothing = recorder.written();
+        recorder.bar(0);
+        let session = recorder.written();
+        let soon = Duration::from_secs(60);
+        let id = session.recv_timeout(soon).unwrap();
+        let (piece, name) = id.split_once('/').unwrap();
+        assert_eq!(piece, ID);
+        let kept = store.session(ID, &format!("{name}.{EXTENSION}")).unwrap();
+        assert_eq!(kept.measures.len(), 1, "named before it was written");
+        assert!(nothing.recv_timeout(soon).is_err());
+        // Left right after, it is written at once.
+        recorder.bar(1);
+        let last = recorder.written();
+        drop(recorder);
+        assert_eq!(last.recv_timeout(soon).as_ref(), Ok(&id));
     }
 
     /// Four measures, the first two repeated.
@@ -2830,6 +2880,56 @@ mod tests {
         let read = only(&store, ID);
         assert_eq!(read.notes.len(), 1, "what was played is kept");
         assert_eq!(read.was_closed(OVER), Some(false));
+    }
+
+    /// A note played in the middle of the piece, then Gamme quits: the recorder goes as the window
+    /// does, and `main.rs` waits. The turn at the folder is another window's; what comes with it is closed
+    /// once the recorder's thread has ended.
+    fn quits_after_a_note(store: &Store) -> (Turn, async_channel::Receiver<()>) {
+        let turn = store.turn().unwrap();
+        let mut recorder = Recorder::start(store.clone(), about(ID), both()).unwrap();
+        recorder.judged(&missed(), None, 0, Some(Hand::Right), None);
+        (turn, recorder.close())
+    }
+
+    /// Held for three times what GPUI waits.
+    #[test]
+    fn a_note_played_as_gamme_quits_is_kept_on_a_slow_disk() {
+        let (_home, store) = store();
+        let (turn, _) = quits_after_a_note(&store);
+        let slow = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(600));
+            drop(turn);
+        });
+        last_writes::wait(Duration::from_secs(60));
+        let sessions = past(&store, ID).sessions;
+        assert_eq!(sessions.len(), 1, "the note is lost");
+        let read = only(&store, ID);
+        assert_eq!(read.notes.len(), 1);
+        assert_eq!(read.was_closed(OVER), Some(true), "it is said to be cut");
+        slow.join().unwrap();
+    }
+
+    #[test]
+    fn gamme_ends_though_the_disk_never_answers() {
+        let (_home, store) = store();
+        // It would not give up by itself before the test does.
+        let store = store.waiting(Duration::from_secs(3_600));
+        let (ended, end) = mpsc::channel();
+        let quits = store.clone();
+        std::thread::spawn(move || {
+            let held = quits_after_a_note(&quits);
+            let written = last_writes::wait(Duration::from_millis(300));
+            ended.send((written, held)).ok();
+        });
+        let end = end.recv_timeout(Duration::from_secs(60));
+        assert!(end.is_ok(), "Gamme never ends");
+        let (written, (turn, over)) = end.unwrap();
+        assert!(!written, "the disk did not hang");
+        assert!(past(&store, ID).sessions.is_empty());
+        // Before its folder goes: it would be made again.
+        drop(turn);
+        over.recv_blocking().unwrap_err();
     }
 
     #[test]

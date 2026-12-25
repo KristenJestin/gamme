@@ -31,11 +31,11 @@
 //!
 //! [`Daily`] is one for the window, reached by [`current`]: it counts on the main thread, as the keys
 //! come out of their channel, and saves off it. What is not saved is kept and tried again, for
-//! [`LAST_TRY`] more as the app quits: the close is not held up longer, and what is still not saved
-//! then is lost.
+//! [`LAST_TRY`] more as the app quits, its window gone (`last_writes.rs`): what is still not saved then
+//! is lost.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{fs, io};
 
@@ -44,9 +44,10 @@ use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::progress::Store;
+use crate::events::{self, Events};
+use crate::progress::{self, Store};
 use crate::week::{DayMark, WeekDay};
-use crate::{config, library, run_end};
+use crate::{config, last_writes, library, run_end};
 
 /// The goals offered, in minutes.
 pub const GOALS: [u32; 5] = [5, 10, 15, 20, 30];
@@ -68,9 +69,9 @@ const DAY_ENDS: i64 = 4 * 60 * 60;
 /// How often what was played is saved, and tried again when it could not be.
 const SAVE_EVERY: Duration = Duration::from_secs(15);
 
-/// How long what was played is tried to be saved as the app quits, within the 200 ms GPUI waits for
-/// it (`SHUTDOWN_TIMEOUT`), and how long after a try comes the next.
-const LAST_TRY: Duration = Duration::from_millis(150);
+/// How long what was played is tried to be saved as the app quits, within what the process stays for
+/// (`last_writes::BOUND`) so that a failure is still said, and how long after a try comes the next.
+const LAST_TRY: Duration = Duration::from_secs(4);
 const TRY_AGAIN: Duration = Duration::from_millis(10);
 
 /// How often the time is looked at: the day may change, or a keyboard be plugged in.
@@ -260,6 +261,48 @@ struct Record {
     extra: Map<String, Value>,
     /// Whether something in it could not be read.
     lossy: bool,
+    /// The days just saved, for the goal to be announced ([`Teller`]).
+    saved: Vec<Saved>,
+}
+
+/// A day that was saved.
+#[derive(Clone, Debug, PartialEq)]
+struct Saved {
+    day: Day,
+    /// Whether a goal of it was reached before, in the file.
+    before: bool,
+    /// Whether it was played, or its goal chosen.
+    played: bool,
+}
+
+/// Announces the goal, off the main thread, by the very save that reached it: Gamme may close before
+/// the window hears of that save, and the next one finds the goal reached already.
+#[derive(Clone)]
+struct Teller {
+    /// None where nothing is announced.
+    events: Option<Events>,
+    /// What was announced of it, by any save of the window.
+    goal: Arc<Mutex<events::Goal>>,
+}
+
+impl Teller {
+    /// `record` was just saved.
+    fn tell(&self, record: &Record) {
+        let Some(events) = &self.events else {
+            return;
+        };
+        let mut goal = self.goal.lock().unwrap_or_else(PoisonError::into_inner);
+        for saved in &record.saved {
+            let Some(played) = record.days.get(&saved.day) else {
+                continue;
+            };
+            let date = saved.day.date();
+            if let Some(what) = goal.saved(&date, saved.before, played.ms, played.goal) {
+                let at = played.reached_at().unwrap_or_else(progress::now_ms);
+                events.goal_reached(at, what, saved.played);
+            }
+        }
+    }
 }
 
 impl Record {
@@ -541,7 +584,26 @@ fn change(
         library::put_aside(folder, FILE, &bytes)?;
         record.lossy = false;
     }
+    let mut saved: Vec<Saved> = Vec::new();
+    for change in changes {
+        let (day, played) = match *change {
+            Change::Played { day, .. } => (day, true),
+            Change::Goal { day, .. } => (day, false),
+            Change::Refuse => continue,
+        };
+        if let Some(known) = saved.iter_mut().find(|saved| saved.day == day) {
+            known.played |= played;
+            continue;
+        }
+        let reached = |it: &Played| it.reached() || it.extra.contains_key(REACHED);
+        saved.push(Saved {
+            day,
+            before: record.days.get(&day).is_some_and(reached),
+            played,
+        });
+    }
     record.apply(changes, boot, now);
+    record.saved = saved;
     let json = record.to_json().map_err(io::Error::other)?;
     config::write_private(folder, FILE, &json)?;
     Ok(record)
@@ -556,18 +618,30 @@ pub fn keep_goal(store: &Store, clock: &Clock, minutes: u32) -> io::Result<()> {
     Ok(())
 }
 
-/// Makes `changes` as the app quits, tried again for [`LAST_TRY`]. Blocking.
-fn change_at_last(store: &Store, changes: &[Change], boot: Option<&str>, now: impl Fn() -> Moment) {
-    let until = Instant::now() + LAST_TRY;
+/// Makes `changes` as the app quits, tried again for `last_try`, but for a file that is not ours to
+/// write: that does not change by itself, and the process would stay for nothing. What was saved, if it
+/// was. Blocking.
+fn change_at_last(
+    store: &Store,
+    changes: &[Change],
+    last_try: Duration,
+    boot: Option<&str>,
+    now: impl Fn() -> Moment,
+) -> Option<Record> {
+    let until = Instant::now() + last_try;
     loop {
         let left = until.saturating_duration_since(Instant::now());
         let store = store.clone().waiting(left);
-        let Err(error) = change(&store, changes, boot, &now) else {
-            return;
+        let error = match change(&store, changes, boot, &now) {
+            Ok(record) => return Some(record),
+            Err(error) => error,
         };
-        if Instant::now() + TRY_AGAIN >= until {
+        let ours = error.raw_os_error().is_none();
+        let kinds = [io::ErrorKind::Unsupported, io::ErrorKind::InvalidData];
+        let refused = ours && kinds.contains(&error.kind());
+        if refused || Instant::now() + TRY_AGAIN >= until {
             eprintln!("gamme: the days played were not saved: {error}");
-            return;
+            return None;
         }
         std::thread::sleep(TRY_AGAIN);
     }
@@ -1004,6 +1078,8 @@ pub struct Daily {
     unsaved: Option<SharedString>,
     /// Whether a piece is open: its screen says it, a toast does elsewhere.
     playing: bool,
+    /// What was announced of the goal.
+    told: Arc<Mutex<events::Goal>>,
     /// What was seen at the last look: the day, its minutes, a keyboard.
     seen: Option<(Day, u64, bool)>,
     _look: Task<()>,
@@ -1045,13 +1121,20 @@ impl Daily {
             let last = store.map(|store| {
                 let changes = this.changes.clone();
                 let (now, boot) = (this.clock.now.clone(), this.clock.boot.clone());
-                cx.background_executor().spawn(async move {
-                    change_at_last(&store, &changes, boot.as_deref(), &*now);
-                })
+                let teller = this.teller(cx);
+                let write = async move {
+                    let boot = boot.as_deref();
+                    let saved = change_at_last(&store, &changes, LAST_TRY, boot, &*now);
+                    // Before the write is let go: once nothing is written, the events are closed.
+                    if let Some(record) = saved {
+                        teller.tell(&record);
+                    }
+                };
+                last_writes::spawn(write, cx)
             });
             async move {
                 if let Some(last) = last {
-                    last.await;
+                    last.recv().await.ok();
                 }
             }
         })
@@ -1069,6 +1152,7 @@ impl Daily {
             saved_at: None,
             unsaved: None,
             playing: false,
+            told: Arc::default(),
             seen: None,
             _look: look,
         };
@@ -1251,6 +1335,13 @@ impl Daily {
         }
     }
 
+    fn teller(&self, cx: &App) -> Teller {
+        Teller {
+            events: cx.try_global::<Events>().cloned(),
+            goal: self.told.clone(),
+        }
+    }
+
     /// Saves the changes, off the main thread, one save at a time.
     fn save(&mut self, cx: &mut Context<Self>) {
         if self.saving || self.changes.is_empty() {
@@ -1267,11 +1358,18 @@ impl Daily {
         self.saves += 1;
         let changes = self.changes.clone();
         let (now, boot) = (self.clock.now.clone(), self.clock.boot.clone());
+        let teller = self.teller(cx);
         cx.spawn(async move |this, cx| {
             let sent = changes.len();
             let saved = cx
                 .background_executor()
-                .spawn(async move { change(&store, &changes, boot.as_deref(), &*now) })
+                .spawn(async move {
+                    let saved = change(&store, &changes, boot.as_deref(), &*now);
+                    if let Ok(record) = &saved {
+                        teller.tell(record);
+                    }
+                    saved
+                })
                 .await;
             this.update(cx, |this, cx| {
                 this.saving = false;
@@ -1287,7 +1385,9 @@ impl Daily {
     fn saved(&mut self, sent: usize, saved: io::Result<Record>, cx: &mut Context<Self>) {
         let sent = self.changes.drain(..sent).collect::<Vec<_>>();
         match saved {
-            Ok(record) => {
+            Ok(mut record) => {
+                // Told by the save.
+                record.saved.clear();
                 self.kept = Some(record);
                 self.unsaved = None;
                 self.show(cx);
@@ -1420,11 +1520,13 @@ mod tests {
     use std::{fs, io};
 
     use gpui_design_system::ToastStack;
-    use gpui_kit::{AppContext as _, Entity, TestAppContext};
+    use gpui_kit::{App, AppContext as _, Entity, TestAppContext};
     use serde_json::{Value, json};
 
     use super::testing::FakeClock;
     use super::{Change, Daily, Day, FILE, Look, Moment, Played, Record, ahead, load, up};
+    use crate::events::testing::Heard;
+    use crate::last_writes::testing::{after_gpui, run_then_quit};
     use crate::progress::Store;
     use crate::week::DayMark::{self, Open, Played as Ticked, Today};
 
@@ -1751,6 +1853,59 @@ mod tests {
         clock.pass(10);
         window.leave(cx);
         assert_eq!(kept(&store), [on("2026-03-02", 69)]);
+    }
+
+    #[gpui_kit::test]
+    fn the_goal_is_announced_once_whatever_the_windows_and_the_goals(cx: &mut TestAppContext) {
+        let heard = Heard::new();
+        cx.update(|cx| cx.set_global(heard.events.clone()));
+        let (_home, store) = state();
+        let clock = FakeClock::at(18);
+        let window = open(&store, &clock, cx);
+        window.goal(5, cx);
+        window.play(&clock, 240, 10, cx);
+        window.leave(cx);
+        assert_eq!(read(&store)["days"]["2026-03-02"]["ms"], 240_000);
+        window.play(&clock, 120, 10, cx);
+        window.leave(cx);
+        // Played on, then a greater goal, reached the same day.
+        window.play(&clock, 120, 10, cx);
+        window.leave(cx);
+        window.goal(10, cx);
+        window.play(&clock, 300, 10, cx);
+        window.leave(cx);
+        // Another window, which knew nothing of it.
+        let other = open(&store, &clock, cx);
+        other.play(&clock, 60, 10, cx);
+        other.leave(cx);
+        let told = heard.finish();
+        assert_eq!(told.len(), 1, "{told:?}");
+        let (name, data) = &told[0];
+        assert_eq!((*name, &data["minutes"]), ("GoalReached", &json!(6)));
+        assert_eq!(
+            (&data["goal"], &data["at"]),
+            (&json!(5), &json!("2026-03-02T18:05:00Z"))
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_goal_reached_by_a_save_the_app_quits_during_is_announced(cx: &mut TestAppContext) {
+        let heard = Heard::new();
+        cx.update(|cx| cx.set_global(heard.events.clone()));
+        let (_home, store) = state();
+        let clock = FakeClock::at(18);
+        let window = open(&store, &clock, cx);
+        window.goal(5, cx);
+        window.play(&clock, 300, 10, cx);
+        window.daily.update(cx, |daily, cx| daily.leave(cx));
+        // Saved, and the window has not heard of it yet.
+        while kept(&store) != [on("2026-03-02", 300)] {
+            assert!(cx.executor().tick(), "nothing is saved");
+        }
+        assert!(window.daily.read_with(cx, |daily, _| daily.saving));
+        quit(cx);
+        assert_eq!(kept(&store), [on("2026-03-02", 300)]);
+        assert_eq!(heard.names(), ["GoalReached"]);
     }
 
     /// When the goal of the first day kept was reached, in seconds after 18:00 on 2026-03-02.
@@ -2361,14 +2516,17 @@ mod tests {
     fn minutes_not_saved_yet_are_tried_again_as_the_app_quits(cx: &mut TestAppContext) {
         let (_home, store) = state();
         let clock = FakeClock::at(18);
-        let window = open(&store, &clock, cx);
+        let window = open(
+            &store.clone().waiting(Duration::from_millis(10)),
+            &clock,
+            cx,
+        );
         window.goal(10, cx);
         window.play(&clock, 60, 10, cx);
         window.look_again(cx);
-        // Nothing can be saved, up to a moment after the app began to quit.
-        let (place, aside) = (file(&store), store.folder().join("aside"));
-        fs::rename(&place, &aside).unwrap();
-        fs::write(&place, r#"{"version":2,"goal":10}"#).unwrap();
+        // Nothing can be saved, up to a moment after the app began to quit: another Gamme has the folder.
+        let other = fs::File::open(store.folder()).unwrap();
+        other.lock().unwrap();
         window.play(&clock, 60, 10, cx);
         window.look_again(cx);
         assert!(
@@ -2376,13 +2534,63 @@ mod tests {
                 .daily
                 .read_with(cx, |daily, _| daily.unsaved().is_some())
         );
-        let repaired = std::thread::spawn(move || {
+        let done = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(30));
-            fs::rename(aside, place).unwrap();
+            other.unlock().unwrap();
         });
         quit(cx);
-        repaired.join().unwrap();
+        done.join().unwrap();
         assert_eq!(kept(&store), [on("2026-03-02", 120)]);
+    }
+
+    /// Ten seconds played, saved as the app quits: how many times it was tried. `before` is told of each
+    /// try, from 1, before it reads the file.
+    fn tries_at_last(store: &Store, before: impl Fn(usize)) -> usize {
+        let played = Change::Played {
+            day: day("2026-03-02"),
+            from: 0,
+            to: 10_000,
+            goal: 10,
+        };
+        let tries = Cell::new(0);
+        // Far more than the turn of another test may take.
+        let last_try = Duration::from_secs(60);
+        super::change_at_last(store, &[played], last_try, None, || {
+            tries.set(tries.get() + 1);
+            before(tries.get());
+            Moment {
+                now: Instant::now(),
+                at: 20_000,
+                up: 20_000,
+            }
+        });
+        tries.get()
+    }
+
+    #[test]
+    fn a_save_the_disk_refuses_once_is_tried_again_at_last() {
+        let (_home, store) = state();
+        let place = file(&store);
+        // It cannot be read at the first try: a folder has its place.
+        fs::create_dir_all(&place).unwrap();
+        let tries = tries_at_last(&store, |nth| {
+            if nth == 2 {
+                fs::remove_dir(&place).unwrap();
+            }
+        });
+        assert_eq!(tries, 2);
+        assert_eq!(kept(&store), [on("2026-03-02", 10)]);
+    }
+
+    #[test]
+    fn a_file_that_is_not_ours_to_write_is_tried_once_at_last() {
+        for holds in [r#"{"version":2,"goal":10}"#, r#"{"version":"x","goal":10}"#] {
+            let (_home, store) = state();
+            fs::create_dir_all(store.folder()).unwrap();
+            fs::write(file(&store), holds).unwrap();
+            assert_eq!(tries_at_last(&store, |_| {}), 1, "{holds}");
+            assert_eq!(fs::read_to_string(file(&store)).unwrap(), holds);
+        }
     }
 
     #[gpui_kit::test]
@@ -2399,10 +2607,60 @@ mod tests {
         let asked = Instant::now();
         quit(cx);
         let held = asked.elapsed();
-        // Far more than it takes, as the tests that save take turns, and less than a save waits for
-        // another Gamme.
-        assert!(held < Duration::from_secs(3), "held up for {held:?}");
+        // Here GPUI's wait runs the last try to its end. Far more than it takes: the tests that save
+        // take turns.
+        assert!(held < Duration::from_secs(60), "held up for {held:?}");
         assert_eq!(read(&store), before);
+    }
+
+    #[test]
+    fn minutes_played_as_the_app_quits_are_kept_on_a_slow_disk() {
+        let (_home, store) = state();
+        crate::config::private_folder(store.folder()).unwrap();
+        // Another Gamme has the folder for longer than GPUI waits.
+        let slow = fs::File::open(store.folder()).unwrap();
+        slow.lock().unwrap();
+        let (clock, to) = (FakeClock::at(18), store.clone());
+        let start = move |cx: &mut App| {
+            let daily = cx.new(|cx| Daily::new(Some(to), clock.clock(), || true, cx));
+            daily.update(cx, |daily, cx| {
+                daily.set_goal(10, cx);
+                daily.key();
+                clock.pass(10);
+            });
+            super::share(daily, cx);
+            after_gpui(move || slow.unlock().unwrap(), cx);
+        };
+        run_then_quit(start, Duration::from_secs(60));
+        assert_eq!(kept(&store), [on("2026-03-02", 10)], "the minutes are lost");
+    }
+
+    /// The event comes after the write, which GPUI no longer waits for.
+    #[test]
+    fn the_goal_reached_as_the_app_quits_is_announced_on_a_slow_disk() {
+        let (_home, store) = state();
+        crate::config::private_folder(store.folder()).unwrap();
+        let slow = fs::File::open(store.folder()).unwrap();
+        slow.lock().unwrap();
+        let heard = Heard::new();
+        let (clock, to, events) = (FakeClock::at(18), store.clone(), heard.events.clone());
+        let start = move |cx: &mut App| {
+            cx.set_global(events);
+            let daily = cx.new(|cx| Daily::new(Some(to), clock.clock(), || true, cx));
+            daily.update(cx, |daily, cx| {
+                daily.set_goal(5, cx);
+                daily.key();
+                for _ in 0..30 {
+                    clock.pass(10);
+                    daily.key();
+                }
+            });
+            super::share(daily, cx);
+            after_gpui(move || slow.unlock().unwrap(), cx);
+        };
+        run_then_quit(start, Duration::from_secs(60));
+        assert_eq!(kept(&store), [on("2026-03-02", 300)]);
+        assert_eq!(heard.names(), ["GoalReached"]);
     }
 
     #[gpui_kit::test]

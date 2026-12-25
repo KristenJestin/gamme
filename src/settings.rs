@@ -38,7 +38,7 @@ use crate::soundfont::Font;
 use crate::spelling::NoteNames;
 use crate::touch::Touch;
 use crate::updates::Updates;
-use crate::{appearance, effects, goal_card, latency, paths, soundfont, update_view};
+use crate::{appearance, effects, goal_card, last_writes, latency, paths, soundfont, update_view};
 
 /// How often a calibration is looked at while its clicks play.
 const WATCH_EVERY: Duration = Duration::from_millis(33);
@@ -94,7 +94,8 @@ pub fn kept(cx: &mut App) -> Task<(Settings, Option<String>)> {
 }
 
 /// Writes in `folder` with `write`, off the main thread, once the writes asked for before are over: it
-/// finds there what they kept. A failure is told to `failed`, whatever page shows by then.
+/// finds there what they kept. A failure is told to `failed`, whatever page shows by then. Gamme quitting
+/// waits for it (`last_writes.rs`).
 pub fn write<T: Send + 'static>(
     folder: PathBuf,
     write: impl FnOnce(&Path) -> std::io::Result<T> + Send + 'static,
@@ -108,18 +109,16 @@ pub fn write<T: Send + 'static>(
     writes.asked += 1;
     #[cfg(test)]
     let held = testing::held(cx);
+    let write = async move {
+        let _writing = writing;
+        all_over(before).await;
+        #[cfg(test)]
+        testing::let_go(held).await;
+        write(&folder)
+    };
+    let saved = last_writes::spawn(write, cx);
     cx.spawn(async move |cx| {
-        let saved = cx
-            .background_executor()
-            .spawn(async move {
-                let _writing = writing;
-                all_over(before).await;
-                #[cfg(test)]
-                testing::let_go(held).await;
-                write(&folder)
-            })
-            .await;
-        if let Err(error) = saved {
+        if let Ok(Err(error)) = saved.recv().await {
             cx.update(|cx| failed(&error, cx));
         }
     })
@@ -1101,7 +1100,7 @@ mod tests {
     use gpui_design_system::{Identity, Theme};
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{
-        AppContext as _, Entity, SharedString, TestAppContext, VisualTestContext, px, size,
+        App, AppContext as _, Entity, SharedString, TestAppContext, VisualTestContext, px, size,
     };
 
     use super::testing::{hold_no_more, hold_writes};
@@ -1114,6 +1113,10 @@ mod tests {
     use crate::daily::{self, Daily};
     use crate::doc_page::testing::{SIZES, click_the_last};
     use crate::effects::{self, Effects, Strength};
+    use crate::last_writes::{
+        self,
+        testing::{after_gpui, run_then_quit},
+    };
     use crate::midi_in::{Keys, MidiIn, Pedal, Played};
     use crate::midi_out::testing::FakePorts;
     use crate::progress::Store;
@@ -1579,6 +1582,48 @@ mod tests {
         assert_eq!(now, Ok(Touch::Heavy));
         let aside = std::fs::read_to_string(kept.join("settings.json.unreadable"));
         assert_eq!(aside.unwrap(), "not settings");
+    }
+
+    #[test]
+    fn what_is_chosen_just_before_the_quit_is_kept_on_a_slow_disk() {
+        let folder = tempfile::tempdir().unwrap();
+        let (config, state) = (folder.path().join("config"), folder.path().join("state"));
+        let (settings, colours) = (config.clone(), state.clone());
+        let start = move |cx: &mut App| {
+            let slow = hold_writes(cx);
+            keep_hands(Some(settings.clone()), false, cx);
+            // It waits for the one before.
+            keep_effects(Some(settings), false, cx);
+            // As the control of the colours does.
+            let light = |state: &Path| {
+                appearance::change(state, |kept| kept.shade = appearance::Shade::Light)
+            };
+            super::write(colours, light, super::not_kept, cx);
+            after_gpui(move || drop(slow), cx);
+        };
+        run_then_quit(start, Duration::from_secs(60));
+        let kept = config::read(&config).unwrap();
+        let shade = appearance::read(&state).unwrap().shade;
+        assert_eq!(
+            (kept.hands, kept.effects.on(), shade),
+            (false, false, appearance::Shade::Light),
+            "the hands, the effects or the colours chosen are lost"
+        );
+    }
+
+    /// A change waits longer for the folder than this quit does.
+    #[test]
+    fn gamme_ends_though_another_keeps_the_folder_of_the_settings() {
+        let folder = tempfile::tempdir().unwrap();
+        let other = std::fs::File::open(folder.path()).unwrap();
+        other.lock().unwrap();
+        let config = folder.path().to_owned();
+        let start = move |cx: &mut App| keep_hands(Some(config), false, cx);
+        let written = run_then_quit(start, Duration::from_millis(300));
+        assert!(!written, "the change was waited for past the bound");
+        // Over before the folder goes: it would be made again.
+        drop(other);
+        assert!(last_writes::wait(Duration::from_secs(60)));
     }
 
     #[gpui_kit::test]
