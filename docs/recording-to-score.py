@@ -210,7 +210,7 @@ def prepare(work):
         subprocess.run(["fluidsynth", "-ni", "-g", "0.7", "-r", "44100", "-F", work / "raw.wav",
                         next(work.glob("**/*.sf2")), work / f"truth/{piece}.mid"], check=True)
         subprocess.run([*ffmpeg, work / "raw.wav", "-ac", "1", work / f"audio/{piece}.wav"], check=True)
-    room = "[0:a]highpass=f=200,lowpass=f=3800,aecho=0.8:0.7:35|80:0.35:0.2[a];[a][1:a]amix=inputs=2:duration=first:normalize=0"
+    room = "[0:a]highpass=f=200,lowpass=f=3800,aecho=0.8:0.7:35|80:0.35|0.2[a];[a][1:a]amix=inputs=2:duration=first:normalize=0"
     for piece in POOR:
         hiss = ["-f", "lavfi", "-i", "anoisesrc=color=pink:amplitude=0.02:sample_rate=44100"]
         subprocess.run([*ffmpeg, work / f"audio/{piece}.wav", *hiss, "-filter_complex", room, "-b:a", "48k", work / "raw.mp3"], check=True)
