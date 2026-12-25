@@ -336,7 +336,15 @@ pub fn change(
     if_unreadable: Option<&Settings>,
     change: impl FnOnce(&mut Settings),
 ) -> io::Result<Settings> {
-    change_asked(SystemTime::now(), config, if_unreadable, change)
+    change_within(OTHERS, Asked::Now, config, if_unreadable, change)
+}
+
+/// When a change was asked for.
+enum Asked {
+    /// As it is called: it is made on what is there at its turn, whatever that is.
+    Now,
+    /// Then: it leaves what was chosen since.
+    At(SystemTime),
 }
 
 /// [`change`], of a choice made at `asked`: when it changes a setting chosen since, by another window or a
@@ -347,7 +355,7 @@ pub fn change_asked(
     if_unreadable: Option<&Settings>,
     change: impl FnOnce(&mut Settings),
 ) -> io::Result<Settings> {
-    change_within(OTHERS, asked, config, if_unreadable, change)
+    change_within(OTHERS, Asked::At(asked), config, if_unreadable, change)
 }
 
 /// In ms since the epoch.
@@ -358,11 +366,16 @@ fn in_ms(moment: SystemTime) -> u64 {
 
 fn change_within(
     wait: Duration,
-    asked: SystemTime,
+    asked: Asked,
     config: &Path,
     if_unreadable: Option<&Settings>,
     change: impl FnOnce(&mut Settings),
 ) -> io::Result<Settings> {
+    // Before the wait: a later choice may come during it.
+    let (asked, leaves) = match asked {
+        Asked::Now => (in_ms(SystemTime::now()), false),
+        Asked::At(asked) => (in_ms(asked), true),
+    };
     let _turn = turn(config, wait)?;
     let mut settings = match (read(config), if_unreadable) {
         (Ok(settings), _) => settings,
@@ -375,14 +388,14 @@ fn change_within(
         serde_json::to_value(&before)?,
         serde_json::to_value(&settings)?,
     );
-    let (asked, now) = (in_ms(asked), in_ms(SystemTime::now()));
+    let now = in_ms(SystemTime::now());
     for (key, value) in is.as_object().into_iter().flatten() {
         if was.get(key) == Some(value) {
             continue;
         }
         // One after now is of a clock set back since.
         let last = settings.chosen_at.insert(key.clone(), asked);
-        if last.is_some_and(|last| asked < last && last <= now.saturating_mul(1000)) {
+        if leaves && last.is_some_and(|last| asked < last && last <= now.saturating_mul(1000)) {
             return Ok(before);
         }
     }
@@ -1018,8 +1031,9 @@ mod tests {
         let tomorrow = SystemTime::now() + Duration::from_secs(24 * 60 * 60);
         ahead.chosen_at.insert("touch".into(), in_ms(tomorrow));
         save(&config.0, &ahead).unwrap();
-        let now = change(&config.0, None, |it| it.touch = Touch::Normal).unwrap();
-        assert_eq!(now.touch, Touch::Normal);
+        let now = SystemTime::now();
+        let now = change_asked(now, &config.0, None, |it| it.touch = Touch::Normal).unwrap();
+        assert_eq!(now.touch, Touch::Normal, "a clock set back holds it");
     }
 
     #[test]
@@ -1056,8 +1070,7 @@ mod tests {
         let other = File::open(&config.0).unwrap();
         other.lock().unwrap();
         let soon = Duration::from_millis(50);
-        let now = SystemTime::now();
-        let changed = change_within(soon, now, &config.0, None, |it| it.latency_ms = 30);
+        let changed = change_within(soon, Asked::Now, &config.0, None, |it| it.latency_ms = 30);
         assert_eq!(
             changed.map_err(|error| error.kind()),
             Err(io::ErrorKind::TimedOut)
