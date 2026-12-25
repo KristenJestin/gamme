@@ -477,6 +477,17 @@ impl Judge {
         )
     }
 
+    /// What was judged in the rounds counted, the first of them begun at the start of the loop; up to the
+    /// pass `last`, when one is given.
+    pub fn in_rounds(&self, last: Option<u32>) -> impl Iterator<Item = &Judgement> {
+        let first = self.laps.iter().find(|lap| lap.whole && lap.span == 0);
+        let first = first.map(|lap| lap.pass);
+        let judgements = self.run.judgements.iter();
+        judgements.filter(move |one| {
+            first.is_some_and(|first| one.pass >= first) && last.is_none_or(|last| one.pass <= last)
+        })
+    }
+
     /// The pass that starts, or goes on, at `moment` is one of the loop's.
     fn lap(&mut self, moment: &Moment, wrapped: bool) {
         let looped = self
@@ -1018,6 +1029,8 @@ pub struct Live {
     looped: Spans,
     /// See [`Live::both`].
     both: bool,
+    /// See [`Live::playing`].
+    playing: Playing,
 }
 
 impl Live {
@@ -1046,6 +1059,7 @@ impl Live {
                 latency_ms,
             ),
             looped: Spans::NONE,
+            playing,
         };
         live.tick(clock);
         Some(live)
@@ -1075,9 +1089,19 @@ impl Live {
         self.both
     }
 
+    /// The hands it judges, whatever was chosen since.
+    pub fn playing(&self) -> Playing {
+        self.playing
+    }
+
     /// How many runs ended before the one being played.
     pub fn runs(&self) -> u64 {
         self.judge.runs()
+    }
+
+    /// See [`Judge::in_rounds`].
+    pub fn in_rounds(&self, last: Option<u32>) -> impl Iterator<Item = &Judgement> {
+        self.judge.in_rounds(last)
     }
 
     /// The pass of the run last played to the end of the loop ([`Judge::played`]).

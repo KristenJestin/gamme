@@ -964,9 +964,10 @@ pub struct PlayScreen {
     focus: FocusHandle,
     /// What happens here, announced; none before the piece is read, nor where nothing is.
     announcer: Option<Announcer>,
-    /// Whether the window is closing, and whether the repeat that is over was announced.
+    /// Whether the window is closing.
     closing: bool,
-    repeated: bool,
+    /// When the repeat that is over ended, until it is announced.
+    repeated: Option<Moment>,
     /// What the saves asked for from now on wait for before they write: its closing.
     #[cfg(test)]
     held: Option<async_channel::Receiver<()>>,
@@ -1061,6 +1062,10 @@ fn kept_progress(store: Option<Store>, id: Option<String>, cx: &mut App) -> Task
 
 /// How often the practice is looked at, to be over for want of a key: it says when it was itself.
 const IDLE_LOOK: Duration = Duration::from_secs(5);
+
+/// After a repeat is stopped, how long before it is announced: the last keys struck for it are heard by
+/// then, however late.
+const LATE_KEYS: Duration = Duration::from_secs(1);
 
 /// The recorded session, once what was played until now is written.
 fn session(state: &State, cx: &App) -> Option<Receiver<String>> {
@@ -1267,7 +1272,7 @@ impl PlayScreen {
             focus,
             announcer: None,
             closing: false,
-            repeated: false,
+            repeated: None,
             #[cfg(test)]
             held: None,
         }
@@ -1375,14 +1380,56 @@ impl PlayScreen {
         }
     }
 
-    /// A run or a step, which `saved` says to be kept.
-    fn announce(&self, what: What, saved: Option<Receiver<()>>, cx: &App) {
+    /// A run or a step done `at`, which `saved` says to be kept.
+    fn announce(&self, at: Moment, what: What, saved: Option<Receiver<()>>, cx: &App) {
         if let Some(announcer) = &self.announcer {
-            announcer.done(Moment::now(), what, || session(&self.state, cx), saved);
+            announcer.done(at, what, || session(&self.state, cx), saved);
         }
     }
 
-    fn end_practice(&mut self, why: Why, cx: &App) {
+    /// A repeat that is over is announced once its last keys are heard, or before he does anything else.
+    fn look_at_the_repeat(&mut self, cx: &mut Context<Self>) {
+        let State::Ready(ready) = &self.state else {
+            return;
+        };
+        let transport = ready.transport.read(cx);
+        if !transport.has_repeat() {
+            return;
+        }
+        if transport.learned().is_none() {
+            self.announce_repeat(cx);
+        } else if self.repeated.is_none() {
+            let now = Moment::now();
+            self.repeated = Some(now);
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(LATE_KEYS).await;
+                this.update(cx, |this, cx| {
+                    // Not another one, over since.
+                    if this.repeated.is_some_and(|at| at.up == now.up) {
+                        this.announce_repeat(cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
+    }
+
+    fn announce_repeat(&mut self, cx: &mut App) {
+        let at = self.repeated.take().unwrap_or_else(Moment::now);
+        let State::Ready(ready) = &self.state else {
+            return;
+        };
+        let repeat = ready
+            .transport
+            .update(cx, |transport, _| transport.take_repeat());
+        if let Some(what) = repeat {
+            self.announce(at, what, None, cx);
+        }
+    }
+
+    fn end_practice(&mut self, why: Why, cx: &mut App) {
+        self.announce_repeat(cx);
         if let Some(announcer) = &mut self.announcer {
             announcer.over(Moment::now(), why, || session(&self.state, cx));
         }
@@ -1591,13 +1638,7 @@ impl PlayScreen {
             this.tell_rail(cx);
             this.tell_keyboard(cx);
             this.tell_music(cx);
-            let repeated = this.learned(cx);
-            let before = std::mem::replace(&mut this.repeated, repeated);
-            if let (false, State::Ready(ready)) = (before, &this.state)
-                && let Some(what) = ready.transport.read(cx).repeated()
-            {
-                this.announce(what, None, cx);
-            }
+            this.look_at_the_repeat(cx);
             if this.end_main(cx).is_some() || this.learned(cx) {
                 // What was open over the piece as it ended is not there under the page of the end.
                 this.panel = None;
@@ -1618,7 +1659,7 @@ impl PlayScreen {
         });
         let ended = cx.subscribe(&transport, |this, _, ended: &Ended, cx| {
             let saved = this.keep_run(&ended.0, &ended.1, cx);
-            this.announce(ended.2.clone(), saved, cx);
+            this.announce(Moment::now(), ended.2.clone(), saved, cx);
         });
         let flashes = transport.read(cx).flashes().clone();
         let score = score.map(|score| {
@@ -2477,7 +2518,8 @@ impl PlayScreen {
                 let again = passed.is_some_and(|passed| passed.contains(step));
                 let saved = self.keep_step(passage, *step, cx);
                 if let (false, Some(bars)) = (again, self.bars_of(passage, cx)) {
-                    self.announce(What::StepPassed { bars, step: *step }, Some(saved), cx);
+                    let what = What::StepPassed { bars, step: *step };
+                    self.announce(Moment::now(), what, Some(saved), cx);
                 }
             }
             Ask::Whole => transport.update(cx, Transport::play_whole),
@@ -5034,7 +5076,7 @@ mod tests {
     use crate::effects;
     use crate::end_page::Do;
     use crate::engraver::{Engraved, Engraver};
-    use crate::events::testing::Heard;
+    use crate::events::testing::{Heard, NEVER};
     use crate::falling::{
         self, PASSAGE_ROOM, fingers_written, hands_written, key_fill, key_names_written, note_fill,
     };
@@ -7260,6 +7302,31 @@ mod tests {
             (&2.into(), &8.into())
         );
         assert_eq!(rework["speed"], 50);
+    }
+
+    #[gpui_kit::test]
+    fn a_repeat_is_announced_once_its_last_keys_are_heard(cx: &mut TestAppContext) {
+        let heard = announcing(cx);
+        let mut table = at_an_end_with_hard_bars(cx, false);
+        table.press("space");
+        for _ in 0..3 {
+            round(&mut table, false);
+        }
+        assert!(table.has("play-passed"));
+        let runs = || {
+            let told = heard.so_far();
+            told.iter().filter(|name| **name == "RunEnded").count()
+        };
+        // Time enough for one that waits for nothing to be sent.
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(runs() < 2, "a last key may still come");
+        table.cx.executor().advance_clock(super::LATE_KEYS);
+        table.cx.run_until_parked();
+        let started = Instant::now();
+        while runs() < 2 {
+            assert!(started.elapsed() < NEVER, "not announced");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// Its notes are all played, but the passage is not over.

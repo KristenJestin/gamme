@@ -35,7 +35,7 @@
 //! then is lost.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{fs, io};
 
@@ -261,7 +261,7 @@ struct Record {
     extra: Map<String, Value>,
     /// Whether something in it could not be read.
     lossy: bool,
-    /// The days just saved, for the goal to be announced ([`tell`]).
+    /// The days just saved, for the goal to be announced ([`Teller`]).
     saved: Vec<Saved>,
 }
 
@@ -275,16 +275,32 @@ struct Saved {
     played: bool,
 }
 
-/// Announces the goal when a day of `record` just reached it, now that it is saved.
-fn tell(record: &Record, goal: &mut events::Goal, events: &Events) {
-    for saved in &record.saved {
-        let Some(played) = record.days.get(&saved.day) else {
-            continue;
+/// Announces the goal, off the main thread, by the very save that reached it: Gamme may close before
+/// the window hears of that save, and the next one finds the goal reached already.
+#[derive(Clone)]
+struct Teller {
+    /// None where nothing is announced.
+    events: Option<Events>,
+    /// What was announced of it, by any save of the window.
+    goal: Arc<Mutex<events::Goal>>,
+}
+
+impl Teller {
+    /// `record` was just saved.
+    fn tell(&self, record: &Record) {
+        let Some(events) = &self.events else {
+            return;
         };
-        let date = saved.day.date();
-        if let Some(what) = goal.saved(&date, saved.before, played.ms, played.goal) {
-            let at = played.reached_at().unwrap_or_else(progress::now_ms);
-            events.goal_reached(at, what, saved.played);
+        let mut goal = self.goal.lock().unwrap_or_else(PoisonError::into_inner);
+        for saved in &record.saved {
+            let Some(played) = record.days.get(&saved.day) else {
+                continue;
+            };
+            let date = saved.day.date();
+            if let Some(what) = goal.saved(&date, saved.before, played.ms, played.goal) {
+                let at = played.reached_at().unwrap_or_else(progress::now_ms);
+                events.goal_reached(at, what, saved.played);
+            }
         }
     }
 }
@@ -1048,7 +1064,7 @@ pub struct Daily {
     /// Whether a piece is open: its screen says it, a toast does elsewhere.
     playing: bool,
     /// What was announced of the goal.
-    told: events::Goal,
+    told: Arc<Mutex<events::Goal>>,
     /// What was seen at the last look: the day, its minutes, a keyboard.
     seen: Option<(Day, u64, bool)>,
     _look: Task<()>,
@@ -1090,11 +1106,11 @@ impl Daily {
             let last = store.map(|store| {
                 let changes = this.changes.clone();
                 let (now, boot) = (this.clock.now.clone(), this.clock.boot.clone());
-                let (events, mut told) = (cx.try_global::<Events>().cloned(), this.told.clone());
+                let teller = this.teller(cx);
                 cx.background_executor().spawn(async move {
                     let saved = change_at_last(&store, &changes, boot.as_deref(), &*now);
-                    if let (Some(record), Some(events)) = (saved, events) {
-                        tell(&record, &mut told, &events);
+                    if let Some(record) = saved {
+                        teller.tell(&record);
                     }
                 })
             });
@@ -1118,7 +1134,7 @@ impl Daily {
             saved_at: None,
             unsaved: None,
             playing: false,
-            told: events::Goal::default(),
+            told: Arc::default(),
             seen: None,
             _look: look,
         };
@@ -1301,6 +1317,13 @@ impl Daily {
         }
     }
 
+    fn teller(&self, cx: &App) -> Teller {
+        Teller {
+            events: cx.try_global::<Events>().cloned(),
+            goal: self.told.clone(),
+        }
+    }
+
     /// Saves the changes, off the main thread, one save at a time.
     fn save(&mut self, cx: &mut Context<Self>) {
         if self.saving || self.changes.is_empty() {
@@ -1317,11 +1340,18 @@ impl Daily {
         self.saves += 1;
         let changes = self.changes.clone();
         let (now, boot) = (self.clock.now.clone(), self.clock.boot.clone());
+        let teller = self.teller(cx);
         cx.spawn(async move |this, cx| {
             let sent = changes.len();
             let saved = cx
                 .background_executor()
-                .spawn(async move { change(&store, &changes, boot.as_deref(), &*now) })
+                .spawn(async move {
+                    let saved = change(&store, &changes, boot.as_deref(), &*now);
+                    if let Ok(record) = &saved {
+                        teller.tell(record);
+                    }
+                    saved
+                })
                 .await;
             this.update(cx, |this, cx| {
                 this.saving = false;
@@ -1338,9 +1368,7 @@ impl Daily {
         let sent = self.changes.drain(..sent).collect::<Vec<_>>();
         match saved {
             Ok(mut record) => {
-                if let Some(events) = cx.try_global::<Events>() {
-                    tell(&record, &mut self.told, events);
-                }
+                // Told by the save.
                 record.saved.clear();
                 self.kept = Some(record);
                 self.unsaved = None;
@@ -1839,6 +1867,26 @@ mod tests {
             (&data["goal"], &data["at"]),
             (&json!(5), &json!("2026-03-02T18:05:00Z"))
         );
+    }
+
+    #[gpui_kit::test]
+    fn the_goal_reached_by_a_save_the_app_quits_during_is_announced(cx: &mut TestAppContext) {
+        let heard = Heard::new();
+        cx.update(|cx| cx.set_global(heard.events.clone()));
+        let (_home, store) = state();
+        let clock = FakeClock::at(18);
+        let window = open(&store, &clock, cx);
+        window.goal(5, cx);
+        window.play(&clock, 300, 10, cx);
+        window.daily.update(cx, |daily, cx| daily.leave(cx));
+        // Saved, and the window has not heard of it yet.
+        while kept(&store) != [on("2026-03-02", 300)] {
+            assert!(cx.executor().tick(), "nothing is saved");
+        }
+        assert!(window.daily.read_with(cx, |daily, _| daily.saving));
+        quit(cx);
+        assert_eq!(kept(&store), [on("2026-03-02", 300)]);
+        assert_eq!(heard.names(), ["GoalReached"]);
     }
 
     /// When the goal of the first day kept was reached, in seconds after 18:00 on 2026-03-02.
