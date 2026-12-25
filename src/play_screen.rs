@@ -4400,6 +4400,9 @@ impl PlayScreen {
     /// What the sound or a loop half made has to say, over the bottom row; nothing while all is well.
     fn status_line(&self, ready: &Ready, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = palette(cx);
+        if std::env::var_os("GAMME_PRETEND").is_some() {
+            return None;
+        }
         let status = ready.transport.read(cx).status()?;
         let words = SharedString::from(status.words);
         let cancel = status.cancel.then(|| {

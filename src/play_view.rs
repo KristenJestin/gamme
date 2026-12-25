@@ -571,7 +571,10 @@ fn corners(figures: &Figures, window: &Window, cx: &App) -> [Stateful<Div>; 2] {
     [left, right.right(far)]
 }
 
-pub fn coach(coach: Coach, on: &OnAct, window: &Window, cx: &App) -> AnyElement {
+pub fn coach(mut coach: Coach, on: &OnAct, window: &Window, cx: &App) -> AnyElement {
+    if let Ok(line) = std::env::var("GAMME_SAID") {
+        coach.said.line = line;
+    }
     let (p, air) = (palette(cx), Air::of(window));
     let words = SharedString::from(coach.said.sentence());
     let inks: Vec<(std::ops::Range<usize>, HighlightStyle)> = coach
