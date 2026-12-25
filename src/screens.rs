@@ -25,6 +25,7 @@ use crate::about::{self, AboutPage};
 use crate::connect::{self, ConnectPage};
 use crate::daily::{self, Clock, Daily};
 use crate::doc_page::OpenPiano;
+use crate::exercise_card::Given;
 use crate::help::{self, HelpPage};
 use crate::home::{self, Home};
 use crate::library::Piece;
@@ -61,7 +62,7 @@ enum Screen {
         screen: Entity<PlayScreen>,
         /// The piece's page it was opened from, or the home screen.
         from: Box<Screen>,
-        _asked: [Subscription; 2],
+        _asked: [Subscription; 3],
     },
     Repositories {
         screen: Entity<RepositoriesPage>,
@@ -204,14 +205,14 @@ impl Screens {
             &home,
             window,
             |this, _, home::CarryOn(piece), window, cx| {
-                this.play_piece(piece, Way::Guide, 0., window, cx);
+                this.play_piece(piece, Way::Guide, 0., None, window, cx);
             },
         );
         let start_exercise = cx.subscribe_in(
             &home,
             window,
-            |this, _, home::StartExercise(piece, way), window, cx| {
-                this.play_piece(piece, *way, 0., window, cx);
+            |this, _, home::StartExercise(piece, way, given), window, cx| {
+                this.play_piece(piece, *way, 0., Some(given.clone()), window, cx);
             },
         );
         let open_pieces = cx.subscribe_in(
@@ -342,7 +343,7 @@ impl Screens {
             window,
             |this, page, piece_page::Open(way), window, cx| {
                 let piece = page.read(cx).piece().clone();
-                this.play_piece(&piece, *way, 0., window, cx);
+                this.play_piece(&piece, *way, 0., None, window, cx);
             },
         );
         self.screen = Screen::Piece {
@@ -394,18 +395,20 @@ impl Screens {
     fn listen(&mut self, piece: &Piece, at: f64, window: &mut Window, cx: &mut Context<Self>) {
         match piece.last_played {
             Some(_) if matches!(self.screen, Screen::Home) => {
-                self.play_piece(piece, Way::HearNext, at, window, cx);
+                self.play_piece(piece, Way::HearNext, at, None, window, cx);
             }
             _ => self.piece(piece, window, cx),
         }
     }
 
-    /// Opens a piece on the play screen this way; `at`, where it starts when nothing else says it.
+    /// Opens a piece on the play screen this way, for an `exercise` or not; `at`, where it starts when
+    /// nothing else says it.
     fn play_piece(
         &mut self,
         piece: &Piece,
         way: Way,
         at: f64,
+        exercise: Option<Box<Given>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -413,6 +416,7 @@ impl Screens {
             let opening = Opening {
                 at,
                 way: Some(way),
+                exercise,
                 ..Opening::piece(library, piece.clone())
             };
             self.play(opening, window, cx);
@@ -485,9 +489,27 @@ impl Screens {
                 }
             },
         );
+        let then = cx.subscribe_in(
+            &screen,
+            window,
+            |this, _, then: &play_screen::Then, window, cx| match then {
+                play_screen::Then::Exercise(next) => {
+                    let (exercise, piece) = &**next;
+                    this.home
+                        .update(cx, |home, cx| home.start(exercise, piece, true, cx));
+                }
+                play_screen::Then::CarryOn(piece) => {
+                    this.play_piece(piece, Way::Guide, 0., None, window, cx);
+                }
+                play_screen::Then::Choose => {
+                    this.home(cx);
+                    this.pieces(None, window, cx);
+                }
+            },
+        );
         let from = match std::mem::replace(&mut self.screen, Screen::Home) {
             page @ Screen::Piece { .. } => Box::new(page),
-            // The same piece again.
+            // The same piece again, or what an exercise done led to.
             Screen::Play { from, .. } => from,
             _ => Box::new(Screen::Home),
         };
@@ -496,7 +518,7 @@ impl Screens {
         self.screen = Screen::Play {
             screen,
             from,
-            _asked: [back, open],
+            _asked: [back, open, then],
         };
         cx.notify();
     }
@@ -759,6 +781,7 @@ mod tests {
     use crate::midi_in::MidiIn;
     use crate::midi_out::testing::FakePorts;
     use crate::offers::{self, Offers};
+    use crate::play_screen;
     use crate::practice::Playing;
     use crate::repositories::OWN;
     use crate::repositories::testing::{World, score};
@@ -1305,7 +1328,8 @@ mod tests {
             ["play-sentence", "play-line", "transport-speed"].map(|id| label(cx, id))
         };
         let before = said(cx);
-        assert!(before[0].contains("bars 2 to 4"), "{before:?}");
+        assert_eq!(before[0], "Play along, left hand");
+        assert!(cx.update(|window, _| window.try_find("play-exercise").is_some()));
         assert!(before[1].starts_with("Put your left "), "{before:?}");
         assert!(before[2].contains("75"), "{before:?}");
 
@@ -1319,6 +1343,67 @@ mod tests {
         click(cx, "play-back");
         a_look(cx);
         assert_eq!(label(cx, "hello-title"), "Two exercises are ready for you");
+    }
+
+    #[gpui_kit::test]
+    fn the_end_of_an_exercise_opens_the_next_or_the_guide_or_the_pieces(cx: &mut TestAppContext) {
+        if !at_home("the_end_of_an_exercise_opens_the_next_or_the_guide_or_the_pieces") {
+            return;
+        }
+        let (world, id) = world_with_a_piece();
+        let piece = world.library().piece(&id).unwrap();
+        let folder = world.home.path().join("data/gamme/exercises");
+        for at in [1, 2] {
+            let one = Exercise {
+                measures: (0, 1),
+                ..exercise(&piece, at)
+            };
+            exercises::add(&folder, one).unwrap();
+        }
+        let offers = cx.new(|cx| Offers::new(Some(folder.clone()), cx));
+        cx.update(|cx| offers::share(offers, cx));
+        let (screens, cx) = screens(&world, &["Stage Keys"], cx);
+        // What the piece shown was opened for, and how.
+        let opened = |cx: &mut VisualTestContext| {
+            screens.read_with(cx, |screens, cx| match &screens.screen {
+                Screen::Play { screen, .. } => {
+                    let opening = screen.read(cx).opening();
+                    let given = opening.exercise;
+                    let given = given.map(|it| (it.exercise.id.clone(), it.others.len()));
+                    (given, opening.way)
+                }
+                _ => panic!("no piece is shown"),
+            })
+        };
+        let ends = |then: play_screen::Then, cx: &mut VisualTestContext| {
+            let screen = screens.read_with(cx, |screens, _| match &screens.screen {
+                Screen::Play { screen, .. } => screen.clone(),
+                _ => panic!("no piece is shown"),
+            });
+            screen.update(cx, |_, cx| cx.emit(then));
+            cx.run_until_parked();
+        };
+        let started = |id: &str| {
+            let kept = exercises::read(&folder).unwrap();
+            kept.find(id).unwrap().started.is_some()
+        };
+        click_settled(cx, "exercise-start");
+        assert_eq!(opened(cx).0, Some(("1".to_owned(), 1)));
+        assert!(started("1") && !started("2"));
+        let next = exercises::read(&folder).unwrap().find("2").unwrap().clone();
+        let set = next.set();
+        let next = Box::new((next, piece.clone()));
+        ends(play_screen::Then::Exercise(next), cx);
+        let (given, way) = opened(cx);
+        assert_eq!(given.map(|it| it.0), Some("2".to_owned()));
+        assert_eq!(way, Some(Way::Exercise(set)));
+        assert!(started("2"));
+        ends(play_screen::Then::CarryOn(Box::new(piece)), cx);
+        assert_eq!(opened(cx), (None, Some(Way::Guide)));
+        assert_eq!(label(cx, "play-back"), "Home");
+        ends(play_screen::Then::Choose, cx);
+        let pieces = screens.read_with(cx, |it, _| matches!(it.screen, Screen::Pieces));
+        assert!(pieces, "the pieces are not shown");
     }
 
     #[gpui_kit::test]

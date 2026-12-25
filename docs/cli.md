@@ -220,8 +220,8 @@ A list of what `gamme exercises show` gives, as `exercise`:
 | `wait` | Whether the music waits for each note |
 | `why` | The sentence the player reads |
 | `state` | `waiting`; `started`, opened and still offered; `finished`; `put_aside`, when the player does not want it |
-| `prepared`, `started`, `finished`, `put_aside` | When, `null` for what did not happen |
-| `sessions` | Those it was played in, as `gamme sessions` names them |
+| `prepared`, `started`, `finished`, `put_aside` | When, `null` for what did not happen. `finished` is the first time it was played three times in a row without a mistake, as it was prepared |
+| `sessions` | The last 100 it was played in, as `gamme sessions` names them. One is there a few seconds after the first note |
 
 All those that wait are kept, and the last 200 that are over.
 

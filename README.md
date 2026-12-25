@@ -44,6 +44,12 @@ not change. The bars you choose to repeat by yourself while you play are not an 
   updated, the exercise opens on the bars it names, or says that it cannot be played any more.
 - Without a piano, you can listen to it, which does not start it.
 
+On the play screen, it has a tab of its own beside **Guide me** and **I’ll choose**, and **Why this?** says
+what it is, why, and when it is done: once you play it **three times in a row without a mistake**, with its
+bars, its hand, its speed and its wait. Change one of them and you play for yourself, the exercise waiting:
+its tab puts everything back, and the three times start from nothing. Once it is done, a page says so and
+offers the next exercise, or the piece you had stopped in. Played again, it stays done.
+
 Without any exercise, none of this shows.
 
 ## The page of a piece
@@ -394,13 +400,13 @@ what to do next (`Space`). **Finish**, or `Escape`, leaves the piece. A run that
   them, one that a repeat plays again named once, and drawn where there is a score.
 - **Practise these bars** loops them, slowed (100 % and 75 % to 50 %, 50 % to 25 %): measures 3 and 7
   play 3, 7, 3, 7… with no gap between them, measures side by side as one. It takes the loop's
-  place. It is a guided exercise, whatever you had chosen before: **Guide me** is lit, and the sentence
+  place. You are guided there, whatever you had chosen before: **Guide me** is lit, and the sentence
   says why these bars (“Where you missed the most”). The steps of the ladder do not move. Three times in
   a row without a mistake, and it pauses on a page that says they are learned: play the whole piece
   again (`Space`), practise them once more, or go back. That page, **Stop repeating** and `Escape` come back to
   the end of the run, with its figures, and your hands, wait and speed are what they were before it.
   **I’ll choose** keeps the bars and gives you the hand: they go round until you stop them, and the
-  slower speed stays. The hands or the wait changed during the exercise are not kept with the piece.
+  slower speed stays. The hands or the wait changed meanwhile are not kept with the piece.
   Without a mistake in the run, the large button offers the speed of the next
   star instead. **Play it all again** plays the piece from its start.
 

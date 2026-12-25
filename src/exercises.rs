@@ -35,6 +35,9 @@ const MOST_WAITING: usize = 50;
 /// How many of those finished or put aside are kept, the last ones.
 const MOST_OVER: usize = 200;
 
+/// How many of the sessions an exercise was played in are kept, the last ones.
+const MOST_SESSIONS: usize = 100;
+
 /// The format of the file.
 const FORMAT: u64 = 1;
 
@@ -119,9 +122,12 @@ impl State {
 }
 
 /// What the player does of an exercise.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
     Started(u64),
+    Finished(u64),
+    /// Notes of it are in this session, as `gamme sessions` names it.
+    PlayedIn(String),
     PutAside(u64),
     /// It was put aside by mistake.
     Offered,
@@ -149,11 +155,18 @@ impl Exercise {
         self.finished.or(self.put_aside)
     }
 
-    /// Made twice, a change is the same as once.
-    pub fn take(&mut self, change: Change) {
+    /// Made twice, a change is the same as once: one finished and played again stays finished, since then.
+    pub fn take(&mut self, change: &Change) {
         match change {
-            Change::Started(at) => self.started = self.started.or(Some(at)),
-            Change::PutAside(at) => self.put_aside = self.put_aside.or(Some(at)),
+            Change::Started(at) => self.started = self.started.or(Some(*at)),
+            Change::Finished(at) => self.finished = self.finished.or(Some(*at)),
+            Change::PlayedIn(session) if self.sessions.contains(session) => {}
+            Change::PlayedIn(session) => {
+                self.sessions.push(session.clone());
+                let before = self.sessions.len().saturating_sub(MOST_SESSIONS);
+                self.sessions.drain(..before);
+            }
+            Change::PutAside(at) => self.put_aside = self.put_aside.or(Some(*at)),
             Change::Offered => self.put_aside = None,
             Change::Hidden => self.hidden = true,
         }
@@ -292,6 +305,15 @@ impl Entry {
     }
 }
 
+/// A change that made something of an exercise.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Made {
+    pub exercise: String,
+    /// The id of its piece.
+    pub piece: String,
+    pub change: Change,
+}
+
 /// The file, as it was read.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Kept {
@@ -323,14 +345,25 @@ impl Kept {
         unread.any(|it| it.id() == Some(id))
     }
 
-    fn take(&mut self, id: &str, change: Change) {
+    /// Gives what was made: nothing for a change made already, nor for an exercise that is gone.
+    fn take(&mut self, id: &str, change: &Change) -> Option<Made> {
+        let mut made = None;
         for entry in &mut self.entries {
             if let Entry::Read(exercise) = entry
                 && exercise.id == id
             {
+                let before = exercise.clone();
                 exercise.take(change);
+                if *exercise != before {
+                    made = Some(Made {
+                        exercise: id.to_owned(),
+                        piece: exercise.piece.clone(),
+                        change: change.clone(),
+                    });
+                }
             }
         }
+        made
     }
 
     /// Adds one at the end, under an id nothing has. Past [`MOST_OVER`], those that are over for the
@@ -441,13 +474,11 @@ pub fn remove(folder: &Path, id: &str) -> io::Result<bool> {
 }
 
 /// Keeps what the player did of exercises, named by their ids, in order; nothing of one that was taken
-/// back meanwhile.
-pub fn mark(folder: &Path, done: &[(String, Change)]) -> io::Result<()> {
+/// back meanwhile. Gives those that changed something, by what the file had.
+pub fn mark(folder: &Path, done: &[(String, Change)]) -> io::Result<Vec<Made>> {
     change(folder, |kept| {
-        for (id, of_it) in done {
-            kept.take(id, *of_it);
-        }
-        Ok(())
+        let made = done.iter().filter_map(|(id, of_it)| kept.take(id, of_it));
+        Ok(made.collect())
     })
 }
 
@@ -630,7 +661,7 @@ mod tests {
 
     /// Keeps one thing the player did.
     fn mark(folder: &Path, id: &str, change: Change) -> io::Result<()> {
-        super::mark(folder, &[(id.to_owned(), change)])
+        super::mark(folder, &[(id.to_owned(), change)]).map(|_| ())
     }
 
     fn ids(folder: &Path) -> Vec<String> {
@@ -692,6 +723,49 @@ mod tests {
             adding.join().unwrap().unwrap();
         });
         assert_eq!(ids(folder), ["1", "2"], "one of the two is lost");
+    }
+
+    #[test]
+    fn one_finished_and_played_again_stays_finished_and_names_each_session_once() {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path();
+        add(folder, exercise(&piece(), 1)).unwrap();
+        let session = |name: &str| Change::PlayedIn(name.to_owned());
+        for change in [
+            Change::Started(2),
+            session("a/1"),
+            Change::Finished(3),
+            session("a/1"),
+            session("a/2"),
+            Change::Finished(9),
+        ] {
+            mark(folder, "1", change).unwrap();
+        }
+        let one = read(folder).unwrap().find("1").unwrap().clone();
+        assert_eq!((one.state(), one.finished), (State::Finished, Some(3)));
+        assert_eq!(one.sessions, ["a/1", "a/2"]);
+        let mut one = one;
+        for at in 0..2 * MOST_SESSIONS {
+            one.take(&session(&at.to_string()));
+        }
+        assert_eq!(one.sessions.len(), MOST_SESSIONS);
+        assert_eq!(one.sessions.last().unwrap(), "199", "the last ones");
+    }
+
+    #[test]
+    fn only_what_changed_something_is_said_to_be_made() {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path();
+        add(folder, exercise(&piece(), 1)).unwrap();
+        let made = |id: &str, change: Change| {
+            let made = super::mark(folder, &[(id.to_owned(), change)]).unwrap();
+            !made.is_empty()
+        };
+        assert!(made("1", Change::Started(2)));
+        assert!(!made("1", Change::Started(3)), "it was started");
+        assert!(!made("2", Change::Finished(3)), "there is none");
+        assert!(!made("1", Change::Offered), "it was not put aside");
+        assert!(made("1", Change::PutAside(4)) && made("1", Change::Offered));
     }
 
     #[test]
