@@ -877,6 +877,7 @@ mod tests {
             parts: 6,
             count: 24,
             hands: [true; 2],
+            rows: Vec::new(),
             next: None,
             bars: None,
         };

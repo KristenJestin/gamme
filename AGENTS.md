@@ -85,9 +85,9 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `listening.rs` | A piece heard from its list, the page staying: read and played off the main thread, one at a time, downloaded first when it is not here, silenced as its row or the page goes; it writes nothing (no run, star, time or session) |
 | `piece_list.rs` | The pieces as the pages list them, each once in a list, with what was done of it in words; what a click on one does; the card in two columns that makes and draws only those in view, waiting to be in the kit |
 | `choice_bar.rs`, `notice.rs` | A bar of a few choices, a plain notice with one button: waiting to be in the kit |
-| `piece_page.rs` | The page of a piece, before it is played: be guided, choose the hands or listen, with what was learned of it, its best scores and its stars |
-| `piece_saves.rs` | What is kept of a piece as it is written off the main thread: the saves on their way, and what is said of one that failed, with what the player can do |
-| `way.rs` | The ways into a piece, pure: what each has the play screen do as it opens (the ladder, the hands, the speed, the bars looped, whether it plays) |
+| `piece_page.rs` | The page of a piece, before it is played: the whole piece first (the hands, the speed, the wait, Start), then the guide and a few bars to repeat; which hand plays each row, its best scores and its stars. What is chosen there is kept with the piece |
+| `piece_saves.rs` | What is kept of a piece as it is written off the main thread: the saves on their way, those its page asks for, and what is said of one that failed, with what the player can do |
+| `way.rs` | The ways into a piece, pure: what each has the play screen do as it opens (the ladder, the whole piece as the player set it, the bars looped, whether it plays) |
 | `learning.rs` | Where the player stands in the pieces a page shows, without opening them: parts learnt, what comes next, in the words of the redesign; read off the main thread, one piece at a time, nothing while a piece is open |
 | `excerpt.rs` | A few bars of a score, engraved apart on one line, or cut out of its page after the clefs of their line, drawn off the main thread at the size of their room; those of the notes to see again, marked |
 | `display.rs` | The display sizes of the typeface, by the room the window has (`Air`), and the top of a page (`Hello`, centred, or `Heading`, over a list or a text), waiting to be in the kit |

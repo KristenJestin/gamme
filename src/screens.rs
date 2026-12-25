@@ -782,7 +782,7 @@ mod tests {
     use crate::midi_out::testing::FakePorts;
     use crate::offers::{self, Offers};
     use crate::play_screen;
-    use crate::practice::Playing;
+    use crate::practice::{Choice, Playing};
     use crate::repositories::OWN;
     use crate::repositories::testing::{World, score};
     use crate::settings::Folders;
@@ -928,9 +928,12 @@ mod tests {
             ("home-settings", "settings-back"),
             ("settings-about", "about-back"),
         );
-        for button in ["no-piano-connect", "piano-chip"] {
-            let connect = (button, "connect-back");
-            there_and_back(cx, &[connect]);
+        for (home, page) in [
+            ("no-piano-connect", "piece-connect"),
+            ("piano-chip", "piano-chip"),
+        ] {
+            there_and_back(cx, &[(home, "connect-back")]);
+            let connect = (page, "connect-back");
             there_and_back(cx, &[(piece.as_str(), "piece-back"), connect]);
         }
         for button in ["settings-connect", "piano-chip"] {
@@ -1265,6 +1268,44 @@ mod tests {
         }
         cx.simulate_keystrokes("escape");
         assert_eq!(shows(cx), "home-settings");
+    }
+
+    /// From the list to the music: the hand, the speed, then Start; and what it was set to is on its page on
+    /// the way back.
+    #[gpui_kit::test]
+    fn the_whole_piece_starts_from_its_page_as_it_is_set_there(cx: &mut TestAppContext) {
+        if !at_home("the_whole_piece_starts_from_its_page_as_it_is_set_there") {
+            return;
+        }
+        let (world, id) = world_with_a_piece();
+        let (screens, cx) = screens(&world, &[], cx);
+        click_settled(cx, &format!("home-piece-{id}"));
+        assert_eq!(shows(cx), "piece-back");
+        for id in ["piece-left", "piece-speed-75", "piece-start"] {
+            click(cx, id);
+        }
+        assert_eq!(shows(cx), "play-back");
+        let since = Instant::now();
+        while !cx.update(|window, _| window.try_find("transport-play").is_some()) {
+            assert!(since.elapsed() < Duration::from_secs(60), "it never opened");
+            std::thread::sleep(Duration::from_millis(10));
+            cx.run_until_parked();
+        }
+        let set = Choice {
+            playing: Playing::Left,
+            wait: false,
+            speed: 75,
+        };
+        let opening = screens.read_with(cx, |screens, cx| match &screens.screen {
+            Screen::Play { screen, .. } => screen.read(cx).opening(),
+            _ => panic!("no piece is shown"),
+        });
+        assert_eq!(opening.way, Some(Way::Whole));
+        assert_eq!(opening.library.unwrap().1.practice, Some(set));
+        assert_eq!(label(cx, "play-sentence"), "Listening to the left hand");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(shows(cx), "piece-back");
+        assert_eq!(world.library().piece(&id).unwrap().practice, Some(set));
     }
 
     #[gpui_kit::test]

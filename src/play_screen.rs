@@ -1461,11 +1461,14 @@ impl PlayScreen {
         let kept = self.opening.library.as_ref();
         let kept = kept.and_then(|(_, piece)| piece.practice);
         // Opened from no page and never chosen for, it is heard as it is written.
-        let own = kept.or_else(|| {
-            let has = [Hand::Right, Hand::Left];
-            let has = has.map(|hand| timeline.notes().iter().any(|note| note.hand == hand));
-            self.opening.way.map(|_| Choice::of(None, has))
-        });
+        let own = match self.opening.way {
+            Some(_) => {
+                let has = [Hand::Right, Hand::Left];
+                let has = has.map(|hand| timeline.notes().iter().any(|note| note.hand == hand));
+                Some(Choice::of(kept, has))
+            }
+            None => kept,
+        };
         let start = self.opening.way.map(|way| {
             let ladder = rail.as_ref().map(|rail| rail.read(cx).coach().ladder());
             way.start(ladder, own.unwrap_or_default())
@@ -1601,6 +1604,9 @@ impl PlayScreen {
         // Without a keyboard, nothing would wait.
         if start == Some(Start::Led { at_once: true }) && self.keyboard(cx) {
             self.play_or_pause(cx);
+        }
+        if self.opening.way == Some(Way::Bars) {
+            self.edit_repeat(Edit::Choose, cx);
         }
     }
 
@@ -10056,10 +10062,25 @@ mod tests {
     /// The same piece opened this way, with a piano or not, the first steps of its first passage
     /// passed.
     fn opened(cx: &mut TestAppContext, way: Way, piano: bool, passed: u32) -> Table<'_> {
+        opened_as(cx, way, None, piano, passed)
+    }
+
+    /// [`opened`], set as `own` by the player before.
+    fn opened_as(
+        cx: &mut TestAppContext,
+        way: Way,
+        own: Option<Choice>,
+        piano: bool,
+        passed: u32,
+    ) -> Table<'_> {
         dressed(cx);
         let home = tempfile::tempdir().unwrap();
         let library = Library::at(home.path().join("library"));
-        let piece = library.import(&fixture(TO_READ)).unwrap();
+        let mut piece = library.import(&fixture(TO_READ)).unwrap();
+        if let Some(own) = own {
+            library.set_practice(&piece.id, own).unwrap();
+            piece = library.piece(&piece.id).unwrap();
+        }
         let (id, store) = (piece.id.clone(), Store::at(&home.path().join("state")));
         for step in 0..passed {
             store.pass_step(&id, "1-4", step).unwrap();
@@ -10137,63 +10158,117 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn hands_chosen_open_on_the_whole_piece_at_half_speed_ready_to_start(cx: &mut TestAppContext) {
-        for (playing, computer) in [
-            (Playing::Right, (false, true)),
-            (Playing::Left, (true, false)),
-            (Playing::Both, (false, false)),
+    fn the_whole_piece_opens_playing_as_he_set_it(cx: &mut TestAppContext) {
+        let own = |playing, wait, speed| {
+            Some(Choice {
+                playing,
+                wait,
+                speed,
+            })
+        };
+        for (own, computer, wait, played) in [
+            // Never set: the right hand, slowly, the music not waiting.
+            (None, (false, true), Wait::Off, (Playing::Right, 50)),
+            (
+                own(Playing::Left, true, 75),
+                (true, false),
+                Wait::Left,
+                (Playing::Left, 75),
+            ),
+            (
+                own(Playing::Both, false, 100),
+                (false, false),
+                Wait::Off,
+                (Playing::Both, 100),
+            ),
+            (
+                own(Playing::Listen, true, 25),
+                (true, true),
+                Wait::Off,
+                (Playing::Listen, 25),
+            ),
         ] {
-            let mut table = opened(cx, Way::Play(playing), true, 1);
-            assert_eq!(table.played(), (playing, 50, None));
+            let mut table = opened_as(cx, Way::Whole, own, true, 1);
+            assert_eq!(table.played(), (played.0, played.1, None));
             assert_eq!(heard(&mut table), (computer, None));
-            assert_eq!(table.clock().wait(), Wait::Off);
+            assert_eq!(table.clock().wait(), wait);
             let rail = table.rail().unwrap();
-            assert!(!table.playing() && !rail.read_with(table.cx, |rail, _| rail.shown()));
-            // The guide is one click away, where it was.
+            assert!(table.playing() && !rail.read_with(table.cx, |rail, _| rail.shown()));
+            // The guide is where it was, and nothing is kept that he did not choose.
             let standing = rail.read_with(table.cx, |rail, _| rail.coach().ladder().standing());
             assert_eq!(standing, (0, 1));
+            table.settle();
+            let library = Library::at(table.home.path().join("library"));
+            assert_eq!(library.list()[0].practice, own);
         }
     }
 
     #[gpui_kit::test]
-    fn listening_plays_the_hand_asked_and_judges_nothing(cx: &mut TestAppContext) {
-        for (way, passed, computer, looped) in [
-            (Way::Hear(None), 0, (true, true), None),
-            (Way::Hear(Some(Hand::Right)), 0, (true, false), None),
-            (Way::Hear(Some(Hand::Left)), 0, (false, true), None),
-            (Way::HearNext, 0, (true, false), Some((0, 3))),
-            (Way::HearNext, 1, (false, true), Some((0, 3))),
-            (Way::HearNext, 3, (true, true), Some((0, 3))),
+    fn the_bars_to_repeat_are_asked_before_anything_plays(cx: &mut TestAppContext) {
+        let mut table = opened(cx, Way::Bars, true, 0);
+        assert!(!table.playing());
+        assert_eq!(
+            table.label("play-sentence"),
+            "Which bars do you want to repeat?"
+        );
+        assert_eq!(table.played(), (Playing::Right, 50, None));
+    }
+
+    #[gpui_kit::test]
+    fn without_a_piano_his_hands_are_played_for_him_and_nothing_is_judged(cx: &mut TestAppContext) {
+        use Playing::{Both, Left, Listen, Right};
+        let bars = Some((0, 3));
+        for (way, own, passed, played, computer, looped) in [
+            (Way::Whole, Listen, 0, Listen, (true, true), None),
+            (Way::Whole, Both, 0, Both, (true, true), None),
+            (Way::Whole, Right, 0, Right, (true, false), None),
+            (Way::Whole, Left, 0, Left, (false, true), None),
+            (Way::HearNext, Left, 0, Listen, (true, false), bars),
+            (Way::HearNext, Left, 1, Listen, (false, true), bars),
+            (Way::HearNext, Left, 3, Listen, (true, true), bars),
         ] {
-            let mut table = opened(cx, way, false, passed);
-            assert_eq!(table.played(), (Playing::Listen, 50, None), "{way:?}");
+            let own = Choice {
+                playing: own,
+                ..Choice::default()
+            };
+            let mut table = opened_as(cx, way, Some(own), false, passed);
+            assert_eq!(table.played(), (played, 50, None), "{way:?}");
             assert_eq!(heard(&mut table), (computer, looped), "{way:?}");
             assert!(table.playing(), "{way:?}");
             let transport = table.transport();
             assert!(transport.read_with(table.cx, |t, _| t.judged().is_none()));
-            // What the player chose there is not what he keeps.
+            // What is heard there is not what he keeps.
             let library = Library::at(table.home.path().join("library"));
-            assert_eq!(library.list()[0].practice, None);
+            assert_eq!(library.list()[0].practice, Some(own));
         }
         // Other hands chosen on the play screen are played as ever.
-        let mut table = opened(cx, Way::Hear(Some(Hand::Right)), true, 0);
+        let mut table = opened(cx, Way::HearNext, true, 0);
         let transport = table.transport();
         transport.update(table.cx, |t, cx| t.set_playing(Playing::Right, cx));
         assert_eq!(heard(&mut table).0, (false, true));
     }
 
-    /// The piece opened to hear `hand` alone, with a piano and without: what is said, the hands shown as
-    /// chosen, and the other hand's notes, which nobody plays.
+    /// The piece opened to hear `hand` alone, without a piano, then with one plugged in as it is heard: what
+    /// is said, the hands shown as chosen, and the other hand's notes, which nobody plays.
     fn heard_alone(cx: &mut TestAppContext, hand: Hand) {
-        let (name, other, playing) = match hand {
-            Hand::Right => ("right", Hand::Left, Playing::Right),
-            Hand::Left => ("left", Hand::Right, Playing::Left),
+        let (name, other, playing, passed) = match hand {
+            Hand::Right => ("right", Hand::Left, Playing::Right, 0),
+            Hand::Left => ("left", Hand::Right, Playing::Left, 1),
         };
         for (piano, said, chosen) in [
             (false, "Listening to the", playing),
             (true, "Just listen to the", Playing::Listen),
         ] {
-            let mut table = opened(cx, Way::Hear(Some(hand)), piano, 0);
+            let own = Choice {
+                playing,
+                ..Choice::default()
+            };
+            let way = if piano { Way::HearNext } else { Way::Whole };
+            let mut table = opened_as(cx, way, Some(own), piano, passed);
+            if piano {
+                // The whole piece in the place of its bars.
+                table.press("l");
+            }
             assert_eq!(table.label("play-sentence"), format!("{said} {name} hand"));
             let line = table.label("play-line");
             assert!(line.contains("nothing is counted") && !line.contains("both"));
@@ -10320,9 +10395,9 @@ mod tests {
     #[gpui_kit::test]
     fn a_piece_opened_again_is_played_as_he_had_it(cx: &mut TestAppContext) {
         for (way, listed) in [
-            (Way::Play(Playing::Right), true),
-            (Way::Play(Playing::Right), false),
-            (Way::Hear(Some(Hand::Left)), true),
+            (Way::Whole, true),
+            (Way::Whole, false),
+            (Way::HearNext, true),
         ] {
             let mut table = opened(cx, way, true, 1);
             let transport = table.transport();
@@ -10448,10 +10523,11 @@ mod tests {
     #[gpui_kit::test]
     fn the_music_hears_that_the_other_hand_is_silent(cx: &mut TestAppContext) {
         for (way, piano, silent) in [
-            (Way::Hear(Some(Hand::Right)), true, true),
-            (Way::Hear(Some(Hand::Right)), false, true),
+            (Way::HearNext, true, true),
+            (Way::HearNext, false, true),
+            (Way::Whole, false, true),
             (Way::Guide, false, true),
-            (Way::Play(Playing::Right), true, false),
+            (Way::Whole, true, false),
         ] {
             let mut table = opened(cx, way, piano, 0);
             let score = table.score_view();
@@ -10462,11 +10538,8 @@ mod tests {
 
     #[gpui_kit::test]
     fn guided_after_a_hand_heard_alone_he_is_told_what_to_press(cx: &mut TestAppContext) {
-        let mut table = opened(cx, Way::Hear(Some(Hand::Right)), true, 0);
-        assert_eq!(
-            table.label("play-sentence"),
-            "Just listen to the right hand"
-        );
+        let mut table = opened(cx, Way::HearNext, true, 0);
+        assert_eq!(table.label("play-sentence"), "Repeating bars 1 to 4");
         table.click("play-guide");
         let said = table.label("play-sentence");
         assert!(said.starts_with("Put your right "), "{said}");
@@ -11303,7 +11376,7 @@ mod tests {
     /// Opened to hear one hand: the end offers the other one, not the same again.
     #[gpui_kit::test]
     fn the_end_of_a_hand_heard_alone_offers_the_other(cx: &mut TestAppContext) {
-        let mut table = opened(cx, Way::Hear(Some(Hand::Right)), false, 0);
+        let mut table = opened(cx, Way::Whole, false, 0);
         if !table.playing() {
             table.press("space");
         }

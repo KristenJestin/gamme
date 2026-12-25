@@ -1,7 +1,6 @@
 //! The light behind what matters most on a page (design §8.1): the accent, brightest above the top of
 //! its card and gone two thirds of the way down. GPUI fills with straight gradients only: it is a small
-//! image, stretched. Of two cards side by side, it comes from the corner of the one to take first. It
-//! waits to be in the kit.
+//! image, stretched. It waits to be in the kit.
 
 use std::sync::Arc;
 
@@ -27,12 +26,6 @@ const ABOVE: Light = Light {
     reach: (1.2, 1.3),
     middle: (0.5, -0.2),
     gone: 0.62,
-};
-
-const CORNER: Light = Light {
-    reach: (1.3, 1.2),
-    middle: (0., 0.),
-    gone: 0.65,
 };
 
 const AROUND: Light = Light {
@@ -78,16 +71,6 @@ pub fn glow(
     lit(ABOVE, id, corner, window, cx)
 }
 
-/// The same, from the top left corner.
-pub fn corner_glow(
-    id: &'static str,
-    corner: Pixels,
-    window: &mut Window,
-    cx: &mut App,
-) -> impl IntoElement + use<> {
-    lit(CORNER, id, corner, window, cx)
-}
-
 /// The same, round its middle and gone before its sides.
 pub fn round_glow(id: &'static str, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
     lit(AROUND, id, px(0.), window, cx)
@@ -126,7 +109,7 @@ fn lit(
 
 #[cfg(test)]
 mod tests {
-    use super::{ABOVE, AROUND, CORNER, strength};
+    use super::{ABOVE, AROUND, strength};
 
     #[test]
     fn the_light_comes_from_above_and_is_gone_before_the_bottom() {
@@ -135,13 +118,6 @@ mod tests {
         assert!(at(0.5, 0.) > at(0., 0.));
         assert_eq!(at(0.2, 0.1), at(0.8, 0.1));
         assert_eq!(at(0.5, 0.7), 0.);
-    }
-
-    #[test]
-    fn the_light_of_a_corner_is_gone_before_the_other_sides() {
-        let at = |x, y| strength(CORNER, x, y);
-        assert!(at(0., 0.) > at(0.3, 0.) && at(0., 0.) > at(0., 0.3));
-        assert_eq!((at(0.9, 0.), at(0., 0.8)), (0., 0.));
     }
 
     #[test]

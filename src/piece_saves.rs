@@ -1,11 +1,16 @@
-//! What is kept of a piece while it is played, as it is written off the main thread: the saves on their way,
-//! which outlive the screen that asked for them ([`OnTheirWay`]), and what is said of one that failed, with
-//! what the player can do about it ([`Unsaved`]).
+//! What is kept of a piece while it is played or set, as it is written off the main thread: the saves on
+//! their way, which outlive the page that asked for them ([`OnTheirWay`]), and what is said of one that
+//! failed, with what the player can do about it ([`Unsaved`]).
+//!
+//! The play screen (`play_screen.rs`) says it itself, and tries again; the page of a piece
+//! (`piece_page.rs`) in a toast ([`keep_given`]).
 
 use std::io;
 
+use gpui_design_system::{Toast, toast};
 use gpui_kit::*;
 
+use crate::last_writes;
 use crate::library::{self, Library, Piece};
 use crate::repositories::{self, Needs};
 
@@ -192,4 +197,43 @@ impl OnTheirWay {
         saves.push((id, what, over.clone()));
         (writing, over)
     }
+}
+
+/// Has `keep` write what the library was given last of `piece`, off the main thread: its hands or its
+/// setting, as `what` says. The app quitting waits for it, and a failure is a toast: the page that asked
+/// may be gone.
+pub fn keep_given(
+    library: &Library,
+    piece: &Piece,
+    what: Unsaved,
+    keep: fn(&Library, &str) -> io::Result<bool>,
+    cx: &mut App,
+) {
+    let (writing, over) = OnTheirWay::sets_out(piece.id.clone(), what, cx);
+    let quit = cx.on_app_quit(move |_| {
+        let over = over.clone();
+        async move {
+            over.recv().await.ok();
+        }
+    });
+    let title = piece.title.clone();
+    let (library, piece) = (library.clone(), piece.clone());
+    let write = async move {
+        let _writing = writing;
+        keep(&library, &piece.id).map_err(|error| {
+            eprintln!("gamme: {what:?} not saved: {error}");
+            what.said_once_left(&error, &Anew::of(&library, &piece))
+        })
+    };
+    let written = last_writes::spawn(write, cx);
+    cx.spawn(async move |cx| {
+        let _quit = quit;
+        if let Ok(Err(said)) = written.recv().await {
+            cx.update(|cx| {
+                let failure = Toast::failure("Not saved: ").quoted_title(&title);
+                toast(failure.detail(said), cx);
+            });
+        }
+    })
+    .detach();
 }

@@ -25,6 +25,8 @@ pub const GUIDE: Icon = Icon::Lucide("eye");
 pub const HAND: Icon = Icon::Lucide("hand");
 pub const SHOW: Icon = Icon::Lucide("book-open");
 pub const BOOK: Icon = Icon::Lucide("book");
+/// Bars that rise like stairs: the guide's steps.
+pub const STEPS: Icon = Icon::Lucide("chart-no-axes-column-increasing");
 
 gpui_kit::assets::icon_assets!(
     Lucide,
@@ -47,7 +49,8 @@ gpui_kit::assets::icon_assets!(
         Eye,
         Hand,
         BookOpen,
-        Book
+        Book,
+        ChartNoAxesColumnIncreasing
     ]
 );
 

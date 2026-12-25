@@ -88,16 +88,16 @@ type OnClick = Box<dyn Fn(&mut Window, &mut App)>;
 /// One of the choices of [`Choices`].
 pub struct One {
     /// Its button's.
-    pub id: &'static str,
+    pub id: SharedString,
     pub label: SharedString,
     /// The hands whose colours go before it.
     pub hands: Option<Playing>,
 }
 
-/// A switch of a few choices, on one line whatever its width.
+/// A switch of a few choices, on one line unless what holds it wraps it.
 #[derive(IntoElement)]
 pub struct Choices {
-    id: &'static str,
+    id: SharedString,
     label: SharedString,
     of: Vec<One>,
     chosen: usize,
@@ -106,14 +106,14 @@ pub struct Choices {
 
 impl Choices {
     pub fn new(
-        id: &'static str,
+        id: impl Into<SharedString>,
         label: impl Into<SharedString>,
         of: Vec<One>,
         chosen: usize,
         on_choose: impl Fn(usize, &mut Window, &mut App) + 'static,
     ) -> Self {
         Self {
-            id,
+            id: id.into(),
             label: label.into(),
             of,
             chosen,
@@ -170,7 +170,9 @@ impl RenderOnce for Choices {
             .id(self.id)
             .aria_label(self.label)
             .flex_none()
+            .max_w_full()
             .flex()
+            .flex_wrap()
             .gap(px(2.))
             .p(px(3.))
             .rounded(px(12.))

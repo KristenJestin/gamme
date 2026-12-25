@@ -383,8 +383,8 @@ pub fn more(
         );
     }
     if let Some(shown) = offers.show {
-        let one = |id, label: &'static str| One {
-            id,
+        let one = |id: &'static str, label: &'static str| One {
+            id: id.into(),
             label: label.into(),
             hands: None,
         };

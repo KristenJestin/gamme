@@ -182,8 +182,8 @@ pub fn top(top: Top, on: &OnAct, window: &Window, cx: &App) -> AnyElement {
     });
     let ways = (top.guided.is_some() || top.exercise.is_some()).then(|| {
         let on = on.clone();
-        let one = |id, label: &'static str| One {
-            id,
+        let one = |id: &'static str, label: &'static str| One {
+            id: id.into(),
             label: label.into(),
             hands: None,
         };
@@ -905,7 +905,7 @@ pub fn bar(bar: Bar, on: &OnAct, window: &Window, cx: &App) -> AnyElement {
                 "transport-hands-listen",
             ];
             let of = offered.iter().zip(ids).map(|(&hands, id)| One {
-                id,
+                id: id.into(),
                 label: hands_words(hands, short).into(),
                 hands: (hands != Playing::Listen).then_some(hands),
             });
