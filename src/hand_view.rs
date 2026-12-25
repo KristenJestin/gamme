@@ -963,8 +963,8 @@ impl Hands {
                 Target::Rest(_) => 0.,
             };
             let long = part_of_a_bar(timeline, asks.at_ms, SLIDE_BAR, SLIDE_MS).min(wait);
-            let part = 1. - (wait - gone) / long.max(1.);
-            if part > 0.
+            let gone_part = 1. - (wait - gone) / long.max(1.);
+            if gone_part > 0.
                 && !asks.still
                 && let Some(to) = self.pose((part, Target::Step(step)))
             {
@@ -974,7 +974,7 @@ impl Hands {
                     pose: to,
                     hand: self.draws(&mut ahead, part, Target::Step(step), after),
                 };
-                frame = Some(between(own, to, slow_then_fast(part)));
+                frame = Some(between(own, to, slow_then_fast(gone_part)));
             }
         }
         let mut frame = frame.unwrap_or_else(|| still(own));
