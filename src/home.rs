@@ -141,7 +141,7 @@ struct Said {
     /// Whose the piece is, and where the player stands in it.
     by: String,
     button: &'static str,
-    /// Under the button.
+    /// Under the button. Without a piano, that one is needed.
     why: Option<String>,
 }
 
@@ -153,7 +153,10 @@ struct Card {
     about: Option<AnyElement>,
     bars: Option<Entity<ExcerptView>>,
     buttons: AnyElement,
+    /// Under the buttons.
     why: Option<String>,
+    /// Whether that is what a piano is needed for: the way to connect one is beside it.
+    needs_piano: bool,
 }
 
 pub struct Home {
@@ -238,9 +241,7 @@ fn first(composer: Option<&str>, own: bool, level: Option<u8>, piano: bool) -> S
         title: format!("{} your first piece", if piano { "Play" } else { "Hear" }),
         line: match piano {
             true => "A few notes at a time. The music waits until you find each one.",
-            false => {
-                "Watch which keys are played. When your piano is connected, play them yourself."
-            }
+            false => "Listen to it, and watch which keys are played.",
         }
         .to_owned(),
         // Checked on its notes.
@@ -255,7 +256,7 @@ fn first(composer: Option<&str>, own: bool, level: Option<u8>, piano: bool) -> S
         },
         why: match (piano, own) {
             (false, _) => {
-                Some("No piano needed for this. Nothing is marked right or wrong.".to_owned())
+                Some("You need a piano to play it yourself. Listening needs none.".to_owned())
             }
             (true, true) => Some("Short and slow, for a very first time at the piano.".to_owned()),
             (true, false) => asks.map(str::to_owned),
@@ -299,7 +300,16 @@ fn begun(
             (true, false) => "Carry on",
         },
         why: (!piano)
-            .then(|| "Connect your piano to go on learning. What you learned is kept.".to_owned()),
+            .then(|| "You need a piano to play it yourself. What you learned is kept.".to_owned()),
+    }
+}
+
+/// The large button of the main card. Without a piano it only has the piece heard: it is not filled as
+/// the one that starts it is, for nobody to take it for the start.
+fn large(id: &'static str, label: &'static str, piano: bool) -> MainButton {
+    match piano {
+        true => MainButton::new(id, label),
+        false => MainButton::beside(id, label),
     }
 }
 
@@ -622,6 +632,7 @@ impl Home {
             bars,
             buttons,
             why,
+            needs_piano,
         } = card;
         let (p, air) = (palette(cx), Air::of(window));
         let light = glow("home-glow", px(27.), window, cx);
@@ -635,14 +646,29 @@ impl Home {
                 .test_support()
         });
         let why = why.map(|why| {
-            div()
+            let words = div()
                 .id("home-why")
                 .aria_label(why.clone())
-                .mt(px(air.pick([9., 14., 14., 14.])))
-                .face(display::Face(14., 21.))
-                .text_color(p.mute)
+                .max_w_full()
                 .child(why)
-                .test_support()
+                .test_support();
+            let line = div()
+                .max_w_full()
+                .mt(px(air.pick([9., 14., 14., 14.])))
+                .face(display::Face(14., 21.));
+            if !needs_piano {
+                return line.text_color(p.mute).child(words);
+            }
+            let connect = Button::secondary("no-piano-connect", "How to connect")
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenPiano)));
+            line.flex()
+                .flex_wrap()
+                .justify_center()
+                .items_center()
+                .gap(px(10.))
+                .child(icon(icons::PLUG).size(px(18.)).text_color(p.wait))
+                .child(words)
+                .child(connect)
         });
         div()
             .id("home-hero")
@@ -738,15 +764,12 @@ impl Home {
         let has_bars = piece.kind.engraved() && (drawn.is_some() || !known);
         let view = self.exercise_view.clone();
         view.update(cx, |view, _| view.show(drawn, room));
-        let start = MainButton::new(
-            "exercise-start",
-            if piano {
-                "Start the exercise"
-            } else {
-                "Listen to it"
-            },
-        )
-        .on_click(Self::starts(first, piano, cx));
+        let label = if piano {
+            "Start the exercise"
+        } else {
+            "Listen to it"
+        };
+        let start = large("exercise-start", label, piano).on_click(Self::starts(first, piano, cx));
         let buttons = div()
             .flex()
             .flex_wrap()
@@ -765,7 +788,8 @@ impl Home {
             about: Some(exercise_card::about(exercise, piano, air, &palette(cx))),
             bars: has_bars.then_some(view),
             buttons: buttons.into_any_element(),
-            why: None,
+            why: (!piano).then(|| "You need a piano to play this exercise.".to_owned()),
+            needs_piano: !piano,
         };
         self.hero(card, window, cx).into_any_element()
     }
@@ -1259,7 +1283,7 @@ impl Home {
     /// The main button of what there is to do.
     fn main(&self, now: &Now, said: &Said, piano: bool, cx: &Context<Self>) -> MainButton {
         let shelf = self.shelf.clone();
-        let button = |label: &'static str| MainButton::new("home-main", label);
+        let button = |label: &'static str| large("home-main", label, piano);
         match now {
             Now::First(row) => {
                 let getting = matches!(
@@ -1297,7 +1321,7 @@ impl Home {
                     });
                 })
             }
-            _ => button("Try again").on_click(move |_, _, cx| {
+            _ => MainButton::new("home-main", "Try again").on_click(move |_, _, cx| {
                 shelf.update(cx, |shelf, cx| shelf.try_again(cx));
             }),
         }
@@ -1407,6 +1431,7 @@ impl Render for Home {
                     bars: room.map(|_| self.bars.clone()),
                     buttons: button.into_any_element(),
                     why: said.why.clone(),
+                    needs_piano: !piano,
                 };
                 Some(self.hero(card, window, cx).into_any_element())
             }
@@ -1452,24 +1477,28 @@ impl Render for Home {
                 .child(link)
         });
         let no_piano = (!piano && now != Now::Unknown).then(|| {
-            let words = match now {
-                Now::Begun(_) => {
-                    "Everything still plays, so you can listen and watch. Plug your piano in to go \
-                     on: it is found on its own."
-                }
+            // The main card says what needs a piano, and leads to connecting one: neither is said twice.
+            let notice = match now {
+                Now::Begun(_) => NoPiano::told(
+                    "Everything still plays, so you can listen and watch. A piano is found on its own \
+                     once plugged in.",
+                ),
+                Now::First(_) | Now::New(_) => NoPiano::told(
+                    "You can listen to every piece and watch which keys are played. A piano is found \
+                     on its own once plugged in.",
+                ),
                 _ => {
-                    "You can listen to every piece and watch which keys are played. To play \
-                     yourself, plug your piano in: it is found on its own."
+                    let this = cx.entity().downgrade();
+                    NoPiano::new(
+                        "You can listen to every piece and watch which keys are played. To play \
+                         yourself, plug your piano in: it is found on its own.",
+                        move |_: &mut Window, cx: &mut App| {
+                            this.update(cx, |_, cx| cx.emit(OpenPiano)).ok();
+                        },
+                    )
                 }
             };
-            let this = cx.entity().downgrade();
-            let connect = move |_: &mut Window, cx: &mut App| {
-                this.update(cx, |_, cx| cx.emit(OpenPiano)).ok();
-            };
-            div()
-                .w_full()
-                .mt(space::XL)
-                .child(NoPiano::new(words, connect))
+            div().w_full().mt(space::XL).child(notice)
         });
         let mut pieces = self.shelf.read(cx).pieces.iter();
         let played = pieces.any(|piece| piece.last_played.is_some());
@@ -1796,9 +1825,51 @@ mod tests {
             self.cx.run_until_parked();
         }
 
+        /// Time passes, and nothing asks for the page to be drawn again but the page itself.
+        fn wait(&mut self) {
+            for _ in 0..8 {
+                self.cx.run_until_parked();
+                self.cx.executor().advance_clock(Duration::from_millis(250));
+            }
+            self.cx.run_until_parked();
+        }
+
         fn has(&mut self, id: impl Into<ElementId>) -> bool {
             self.cx.run_until_parked();
             self.cx.update(|window, _| window.try_find(id).is_some())
+        }
+
+        /// What `id` says; nothing when it is not there.
+        fn label(&mut self, id: &'static str) -> String {
+            self.cx.run_until_parked();
+            self.cx.update(|window, _| {
+                let found = window.try_find(id);
+                let label = found.and_then(|it| it.label().map(str::to_owned));
+                label.unwrap_or_default()
+            })
+        }
+
+        /// The large button `id` of the main card and how it looks, then what is said by it, and the way
+        /// to connect a piano when it is there. The pointer is on none of them.
+        fn card(&mut self, id: &'static str) -> String {
+            let label = self.label(id);
+            let is_filled = self.cx.update(|window, _| {
+                let place = window.find(id).bounds().scale(window.scale_factor());
+                let (at, size) = (place.origin, place.size);
+                let place = [at.x.0, at.y.0, size.width.0, size.height.0];
+                window.painted_quads().iter().any(|quad| {
+                    let (at, size) = (quad.bounds.origin, quad.bounds.size);
+                    let its = [at.x.0, at.y.0, size.width.0, size.height.0];
+                    let mut sides = its.iter().zip(place);
+                    !quad.background.is_transparent()
+                        && sides.all(|(its, side)| (its - side).abs() < 2.)
+                })
+            });
+            let look = if is_filled { "filled" } else { "outlined" };
+            let beside = [self.label("home-why"), self.label("no-piano-connect")];
+            let beside = beside.into_iter().filter(|words| !words.is_empty());
+            let all = std::iter::once(format!("{label}, {look}")).chain(beside);
+            all.collect::<Vec<_>>().join(" | ")
         }
 
         fn says(&mut self, words: &str) -> bool {
@@ -1887,7 +1958,7 @@ mod tests {
                 false => &[
                     "Hear your first piece",
                     "Start by listening",
-                    "No piano needed for this. Nothing is marked right or wrong.",
+                    "You need a piano to play it yourself. Listening needs none.",
                 ],
             });
             // Its bars, before it is downloaded.
@@ -2593,6 +2664,158 @@ mod tests {
                 false => format!("listen to {} from its place", piece.title),
             };
             assert_eq!(shown.asked(), [wanted]);
+        }
+    }
+
+    /// The main card of an exercise, as [`Shown::card`] says it, without a piano and with one.
+    const HEARD: &str =
+        "Listen to it, outlined | You need a piano to play this exercise. | How to connect";
+    const STARTED: &str = "Start the exercise, filled";
+
+    /// The home screen of `world`, with one exercise prepared.
+    fn with_an_exercise<'a>(world: &World, piano: bool, cx: &'a mut TestAppContext) -> Shown<'a> {
+        publish(world);
+        let piece = begin(world, TODAY - 60);
+        prepare(world, &piece, 1);
+        offering(world, piano, cx)
+    }
+
+    #[gpui_kit::test]
+    fn without_a_piano_the_card_says_by_its_button_that_one_is_needed(cx: &mut TestAppContext) {
+        let world = World::new();
+        let mut shown = with_an_exercise(&world, false, cx);
+        assert_eq!(shown.card("exercise-start"), HEARD);
+        shown.click("no-piano-connect");
+        assert_eq!(shown.asked(), ["piano"]);
+    }
+
+    #[gpui_kit::test]
+    fn with_a_piano_the_card_only_starts_the_exercise(cx: &mut TestAppContext) {
+        let world = World::new();
+        let mut shown = with_an_exercise(&world, true, cx);
+        assert_eq!(shown.card("exercise-start"), STARTED);
+        assert!(!shown.has("no-piano"));
+    }
+
+    #[gpui_kit::test]
+    fn a_piano_plugged_in_while_the_page_shows_has_the_card_start(cx: &mut TestAppContext) {
+        let world = World::new();
+        let mut shown = with_an_exercise(&world, false, cx);
+        let before = shown.card("exercise-start");
+        shown.plugged.set(true);
+        shown.wait();
+        assert_eq!([before, shown.card("exercise-start")], [HEARD, STARTED]);
+        shown.click("exercise-start");
+        let asked = shown.asked();
+        assert!(asked[0].starts_with("start "), "{asked:?}");
+    }
+
+    #[gpui_kit::test]
+    fn a_piano_unplugged_while_the_page_shows_has_the_card_say_so(cx: &mut TestAppContext) {
+        let world = World::new();
+        let mut shown = with_an_exercise(&world, true, cx);
+        let before = shown.card("exercise-start");
+        shown.plugged.set(false);
+        shown.wait();
+        assert_eq!([before, shown.card("exercise-start")], [STARTED, HEARD]);
+        shown.click("exercise-start");
+        let asked = shown.asked();
+        assert!(asked[0].starts_with("hear "), "{asked:?}");
+    }
+
+    #[gpui_kit::test]
+    fn the_card_of_a_piece_says_that_a_piano_is_needed_too(cx: &mut TestAppContext) {
+        for (played, piano, wanted) in [
+            (
+                true,
+                false,
+                "Listen to it, outlined | You need a piano to play it yourself. What you learned is \
+                 kept. | How to connect",
+            ),
+            (true, true, "Carry on, filled"),
+            (
+                false,
+                false,
+                "Start by listening, outlined | You need a piano to play it yourself. Listening needs \
+                 none. | How to connect",
+            ),
+            (
+                false,
+                true,
+                "Start here, filled | Short and slow, for a very first time at the piano.",
+            ),
+        ] {
+            let world = World::new();
+            publish(&world);
+            if played {
+                begin(&world, TODAY - 60);
+            }
+            let mut shown = home(&world, piano, None, cx);
+            assert_eq!(shown.card("home-main"), wanted);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn what_a_piano_is_needed_for_is_said_once_on_the_page(cx: &mut TestAppContext) {
+        for (played, prepared) in [(true, true), (true, false), (false, false)] {
+            let world = World::new();
+            publish(&world);
+            if played {
+                let piece = begin(&world, TODAY - 60);
+                if prepared {
+                    prepare(&world, &piece, 1);
+                }
+            }
+            let mut shown = offering(&world, false, cx);
+            let says = ["hello-line", "home-why", "no-piano-words"].map(|id| {
+                let words = shown.label(id);
+                let its = ["need a piano", "your piano", "yourself"];
+                (id, its.iter().any(|it| words.contains(it)))
+            });
+            let wanted = [
+                ("hello-line", false),
+                ("home-why", true),
+                ("no-piano-words", false),
+            ];
+            assert_eq!(says, wanted, "played: {played}, prepared: {prepared}");
+            let ways =
+                |window: &mut Window, _: &mut App| window.find_all_by_label("How to connect").len();
+            assert_eq!(shown.cx.update(ways), 1);
+            // The notice is still there.
+            assert!(shown.has("no-piano") && shown.has("no-piano-words"));
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_need_of_a_piano_is_in_view_under_a_long_title_and_a_long_reason(
+        cx: &mut TestAppContext,
+    ) {
+        let world = World::new();
+        publish(&world);
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let tune = std::fs::read_to_string(root.join("notes-to-read.musicxml")).unwrap();
+        let title = "Variations on a Slow Dance from the Old Mill, for Two Hands, in the Style of a \
+                     Lullaby";
+        let file = world.home.path().join("long.musicxml");
+        std::fs::write(&file, tune.replace("Notes to read", title)).unwrap();
+        let piece = world.library().import(&file).unwrap();
+        assert_eq!(piece.title, title);
+        let one = Exercise {
+            why: "Slowly ".repeat(28),
+            ..exercise(&piece, 1)
+        };
+        exercises::add(&prepared_in(&world), one).unwrap();
+        let mut shown = offering(&world, false, cx);
+        for size in SIZES {
+            shown.resize(size);
+            for id in [
+                "hello-title",
+                "exercise-start",
+                "home-why",
+                "no-piano-connect",
+            ] {
+                assert!(shown.sees(id), "{id} at {size:?}");
+            }
         }
     }
 

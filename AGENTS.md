@@ -123,8 +123,8 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `end_page.rs` | The end of a piece as a page: the points beside the best score, the stars, the hardest bars drawn, what to do next; and that of a piece heard without a piano |
 | `engraver.rs` | What Verovio makes of a score, its resources unpacked once into the cache: a piece's pages, timemap, MIDI, written notes, fingerings and slurs; the `Engraver` the window asks |
 | `score_process.rs` | The process each score is engraved in: Gamme started again with a hidden argument, held to a limit of memory and of time, ended with the piece or with Gamme; its answer bounded and checked, and what is said when there is none |
-| `score.rs` | A piece engraved: its pages, where its measures and notes sit, how each note is read, the cursor at each moment |
-| `raster.rs` | The pages rasterized (resvg), off the main thread |
+| `score.rs` | A piece engraved: its pages, whose shapes are kept for the last few read, where its measures and notes sit, how each note is read, the cursor at each moment |
+| `raster.rs` | The pages rasterized (resvg), off the main thread, in parts no higher than a graphics card takes |
 | `score_view.rs` | The score as the play screen holds it, whole pages or a strip of one system, the notes of the hand not played fainter, bars framed or chosen by dragging over them; the cursor, the sounding notes and the judgements on their notes drawn over it every frame, or the note asked with its column; the `Playhead` the clock feeds |
 | `timeline.rs` | The notes of a piece in time, each with its hand, its measure, its engraved note and the finger written on it (from Verovio's MIDI, or a MIDI file's tracks), and where its measures start |
 | `passages.rs` | A piece cut into passages of about 4 measures, along its phrases, then joined two by two (design §4.1), pure: for the practice ladder (`ladder.rs`) |

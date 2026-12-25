@@ -22,7 +22,8 @@ One piece and one button. The first time, a first piece, short and slow, whose f
 before it is downloaded; afterwards the piece you played last, at the place where you stopped: the
 hand, the bars and the speed that come next, and how many of its parts you have learned. **Without a
 piano** connected, the screen says so, and the button plays the piece for you to listen to, from that
-place.
+place: it is not filled as the one that starts, and under it are what a piano is needed for and **How to
+connect**. The card changes by itself when you plug one in, or out.
 
 Under it are your daily goal once you have played (below), the pieces you played last, and the five
 levels. A piece opens its page on a click; a level, "All your pieces" and "All pieces, or a file of yours" open
@@ -42,7 +43,8 @@ not change. The bars you choose to repeat by yourself while you play are not an 
   while you play waits for you on the home screen.
 - When its piece was removed, a line says so, with **Get it back** or **Add the file**. When the piece was
   updated, the exercise opens on the bars it names, or says that it cannot be played any more.
-- Without a piano, you can listen to it, which does not start it.
+- Without a piano, you can listen to it, which does not start it; the card says that a piano is needed to
+  play it.
 
 On the play screen, it has a tab of its own beside **Guide me** and **I’ll choose**, and **Why this?** says
 what it is, why, and when it is done: once you play it **three times in a row without a mistake**, with its
