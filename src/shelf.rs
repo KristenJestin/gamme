@@ -81,6 +81,7 @@ pub struct Failure {
 }
 
 /// The download of several pieces, of one repository or more.
+#[derive(Default)]
 pub struct Job {
     /// The repositories they are of.
     repositories: Vec<String>,
@@ -103,9 +104,6 @@ pub struct Job {
     /// which leaves them out when their turn comes, or their file: for good, as one asked for again is
     /// downloaded alone.
     gone: Arc<Mutex<HashSet<Place>>>,
-    /// Those the player opened before their turn, whose own download has not failed: one that does is
-    /// the job's failure too.
-    ahead: HashSet<Place>,
     /// The way to stop each repository's part, for one that is removed meanwhile.
     parts: HashMap<String, Cancel>,
     pub running: bool,
@@ -218,6 +216,9 @@ pub struct Shelf {
     /// What each of these is for, as asked last, and each asked for as a job was getting it.
     thens: HashMap<Place, Then>,
     pub job: Option<Job>,
+    /// Those of a job the player opened before their turn, until their own download ends: one that
+    /// fails is said with what the job did not get, even once it is over.
+    ahead: HashSet<Place>,
     /// The repositories whose list is being read.
     reading: HashSet<String>,
     /// Those whose list could not be, since the window opened.
@@ -326,6 +327,7 @@ impl Shelf {
             alone: HashMap::new(),
             thens: HashMap::new(),
             job: None,
+            ahead: HashSet::new(),
             reading: HashSet::new(),
             unread: HashSet::new(),
             asked: 0,
@@ -391,7 +393,7 @@ impl Shelf {
     }
 
     /// Whether what another window does inside a piece (it plays it, or gets its new file) is seen at
-    /// once too. Only for a page that lists the pieces, while it shows: each time the shelf changes, the
+    /// once too. Only for a page that lists pieces, while it shows: each time the shelf changes, the
     /// page of a piece reads it again, even under the play screen.
     pub fn look_inside(&mut self, looks: bool) {
         self.looks_inside = looks;
@@ -793,12 +795,12 @@ impl Shelf {
         if then != Then::Nothing
             && self.fetches.get(place) == Some(&Fetch::Waiting)
             && !self.alone.contains_key(place)
-            && let Some(job) = &mut self.job
+            && let Some(job) = &self.job
         {
             // Its turn among the others may be long to come: it is fetched now, alone, and they go on
             // without it.
             job.gone.lock().unwrap().insert(place.clone());
-            job.ahead.insert(place.clone());
+            self.ahead.insert(place.clone());
             self.begin(place, then, Cancel::default(), cx);
             return;
         }
@@ -851,6 +853,7 @@ impl Shelf {
                 let last = this.alone.remove(&place);
                 let wanted = last.filter(|last| !last.cancelled());
                 this.fetches.remove(&place);
+                let ahead = this.ahead.remove(&place);
                 let asked = this.thens.remove(&place).unwrap_or(then);
                 // Stopped too late, it is here, and no more.
                 let then = if wanted.is_some() {
@@ -873,19 +876,17 @@ impl Shelf {
                     }
                     Err(error) => match (error, wanted) {
                         // Asked for again since it was stopped.
-                        (_, Some(cancel)) if stopped => this.begin(&place, then, cancel, cx),
+                        (_, Some(cancel)) if stopped => {
+                            if ahead {
+                                this.ahead.insert(place.clone());
+                            }
+                            this.begin(&place, then, cancel, cx);
+                        }
                         (_, None) => {}
                         (PieceError::Web(web::Error::Cancelled) | PieceError::Removed, _) => {}
                         (error, _) => {
-                            if let Some(job) = &mut this.job
-                                && job.ahead.remove(&place)
-                            {
-                                // Counted out already, if its turn came.
-                                job.total += usize::from(!job.due.remove(&place));
-                                job.failed.push(Failure {
-                                    place: place.clone(),
-                                    title: title.clone(),
-                                });
+                            if ahead {
+                                this.failed_ahead(&place, &title);
                             }
                             this.fetches.insert(place, Fetch::Failed(error.to_string()));
                             // Its row says it.
@@ -905,6 +906,27 @@ impl Shelf {
             .ok();
         })
         .detach();
+    }
+
+    /// The piece `place`, opened before its turn, did not come: it is said with what its job did not
+    /// get, or alone once that one is over.
+    fn failed_ahead(&mut self, place: &Place, title: &str) {
+        let failure = Failure {
+            place: place.clone(),
+            title: title.to_owned(),
+        };
+        match &mut self.job {
+            Some(job) => {
+                // Counted out already, if its turn came.
+                job.total += usize::from(!job.due.remove(place));
+                job.failed.push(failure);
+            }
+            None => self.say_failures(Job {
+                total: 1,
+                failed: vec![failure],
+                ..Job::default()
+            }),
+        }
     }
 
     /// Stops the download of one piece.
@@ -1038,7 +1060,6 @@ impl Shelf {
             earlier,
             here: here(&self.rows).collect(),
             gone: gone.clone(),
-            ahead: HashSet::new(),
             parts: stops.clone(),
             running: true,
             number,
@@ -2200,6 +2221,50 @@ mod tests {
             let said = said.map(|job| (job.arrived, job.total, failed(shelf)));
             let wanted = Some((1, 2, vec!["Study 2".to_owned()]));
             assert_eq!(said, wanted, "it is not said to have failed");
+        });
+    }
+
+    /// "2", opened before its turn, is still on its way when the job is over.
+    #[gpui_kit::test]
+    fn a_piece_opened_before_its_turn_that_fails_after_the_others_is_said_and_tried_again(
+        cx: &mut TestAppContext,
+    ) {
+        let mut world = World::new();
+        own(&world, &["1", "2"]);
+        // A window reads the list; the web is slow for the next one.
+        shelf(&world, cx);
+        let url = format!("{}scores/2.musicxml", crate::repositories::OWN);
+        world.give(&url, Err(web::Error::Refused(500)));
+        let others = world.slow_down();
+        let _apart = Apart::new(cx);
+        let shelf = shelf(&world, cx);
+        let id = own_id(&shelf, cx);
+        let place = (id.clone(), "2".to_owned());
+        shelf.update(cx, |shelf, cx| shelf.download_all(&id, cx));
+        until(cx, |_| others.waiting.load(Relaxed) == 1);
+        let its_own = world.slow_down();
+        shelf.update(cx, |shelf, cx| {
+            shelf.repositories = Some(world.repositories.clone());
+            shelf.open(&place, cx);
+        });
+        until(cx, |_| its_own.waiting.load(Relaxed) == 1);
+        others.answer();
+        until(cx, |cx| shelf.read_with(cx, |shelf, _| shelf.job.is_none()));
+        its_own.answer();
+        until(cx, |cx| {
+            shelf.read_with(cx, |shelf, _| !shelf.is_downloading())
+        });
+        let said = shelf.read_with(cx, |shelf, _| failed(shelf));
+        assert_eq!(said, ["Study 2"], "it is not said to have failed");
+
+        world.give(&url, Ok(score("2")));
+        shelf.update(cx, |shelf, cx| shelf.retry(cx));
+        until(cx, |cx| {
+            shelf.read_with(cx, |shelf, _| !shelf.is_downloading())
+        });
+        shelf.read_with(cx, |shelf, _| {
+            assert!(shelf.job.is_none());
+            assert_eq!(shelf.count(&id), (2, 2));
         });
     }
 
