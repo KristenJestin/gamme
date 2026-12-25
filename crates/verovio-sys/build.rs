@@ -65,7 +65,14 @@ const CORRECTED: [(&str, &[(&str, &str)]); 21] = [
     ),
     (
         "src/midibuilder.cpp",
-        &[BEATS_FROM_NONE, BEAT_ENDS, BEAT_LOOKED_AT],
+        &[
+            BEATS_FROM_NONE,
+            BEAT_ENDS,
+            BEAT_LOOKED_AT,
+            BEAT_KEPT,
+            NOTE_KEPT,
+            VOICE_FROM,
+        ],
     ),
     ("src/setscoredeffunctor.cpp", &[STAFF_OF_NO_DEFINITION]),
     (
@@ -310,12 +317,16 @@ const CORRECTIONS: [(&str, &str); 58] = [
 ];
 
 /// Its corrections to when Verovio plays each note, as [`CORRECTIONS`].
-const TIMING_CORRECTIONS: [(&str, &str); 30] = [
+const TIMING_CORRECTIONS: [(&str, &str); 34] = [
     HELD_GRACE,
     GRACE_BEAT,
     GRACE_HOLD,
     BEAT_TIMED,
     BEAT_LENGTH,
+    BEAT_SHARED,
+    BEAT_NAMED,
+    CHORD_SHARED,
+    NOTE_SHARED,
     TREMOLO_FROM_NONE,
     TREMOLO_COUNTED,
     LINE_OF_NO_LAYER,
@@ -1241,9 +1252,88 @@ const BEAT_LENGTH: (&str, &str) = (
     "    const auto timed = t_beats.find(beatRpt);\n    const double beatLength = (timed != t_beats.end()) ? timed->second.ToDouble() : 0.0;\n",
 );
 
+/// A slash that stands for another (`@sameas`) has its own time: it was given to the other, which was
+/// played there, and had none itself (#362).
 const BEAT_TIMED: (&str, &str) = (
     "        rpt->SetScoreTimeOnset(m_currentScoreTime);\n",
-    "        rpt->SetScoreTimeOnset(m_currentScoreTime);\n        t_beats[rpt] = incrementScoreTime;\n",
+    r"        BeatRpt *slash = (layerElement == element) ? rpt : dynamic_cast<BeatRpt *>(layerElement);
+        if (slash) {
+            slash->SetScoreTimeOnset(m_currentScoreTime);
+            t_beats[slash] = incrementScoreTime;
+        }
+",
+);
+
+/// What a voice shares with another is played once, by the other ([`HEARD_ALREADY`]): it is the voice's
+/// too, for its slashes to repeat.
+const BEAT_SHARED: (&str, &str) = (
+    "FunctorCode GenerateMIDIFunctor::VisitBeatRpt(const BeatRpt *beatRpt)\n{\n    // Sameas not taken into account for now\n",
+    r"bool HasSlashes()
+{
+    return !t_beats.empty();
+}
+
+// Says the notes of something of the voice being played that another plays.
+static void Share(const Object *what, double totalTime, int tpq)
+{
+    if (!HasSlashes()) return;
+    if (what->Is(NOTE)) {
+        const Note *note = vrv_cast<const Note *>(what);
+        const Object *played = note->HasSameasLink() ? note->GetSameasLink() : note;
+        const int from = (totalTime + note->GetScoreTimeOnset().ToDouble()) * tpq;
+        const int to = (totalTime + note->GetScoreTimeOffset().ToDouble()) * tpq;
+        void ShareNote(const std::string &id, int from, int to);
+        ShareNote(played->GetID(), from, std::max(to, from + 1));
+        return;
+    }
+    const LayerElement *element = dynamic_cast<const LayerElement *>(what);
+    const Object *link = element ? element->GetSameasLink() : NULL;
+    if (link && IsGroup(element)) {
+        const StandingFor its(element, link);
+        for (const Object *child : link->GetChildren()) Share(child, totalTime, tpq);
+        return;
+    }
+    // A chord, a group of grace notes: its notes keep the times they are written at.
+    if (link) what = link;
+    for (const Object *child : what->GetChildren()) Share(child, totalTime, tpq);
+}
+
+FunctorCode GenerateMIDIFunctor::VisitBeatRpt(const BeatRpt *beatRpt)
+{
+",
+);
+
+/// A slash that stands for another plays the beat that one does (`midibuilder.cpp`), when it is one that is
+/// played.
+const BEAT_NAMED: (&str, &str) = (
+    "    const int tpq = m_midiBuilder.GetTPQ();\n    m_midiBuilder.CopyNotesForBeatRepeat(\n",
+    r"    const int tpq = m_midiBuilder.GetTPQ();
+    const BeatRpt *named = dynamic_cast<const BeatRpt *>(beatRpt->GetSameasLink());
+    int namedAt = -1;
+    if (named) {
+        const Staff *staff = dynamic_cast<const Staff *>(named->GetFirstAncestor(STAFF));
+        const Measure *measure = dynamic_cast<const Measure *>(named->GetFirstAncestor(MEASURE));
+        if (measure && (!staff || !staff->IsOssia()) && !IsAside(named)) {
+            namedAt = (measure->GetScoreTimeOnset().ToDouble() + named->GetScoreTimeOnset().ToDouble()) * tpq;
+        }
+        else {
+            named = NULL;
+        }
+    }
+    void SaySlash(const Object *slash, const Object *named, int namedAt);
+    SaySlash(beatRpt, named, namedAt);
+    m_midiBuilder.CopyNotesForBeatRepeat(
+",
+);
+
+const CHORD_SHARED: (&str, &str) = (
+    "    this->HandleOctave(chord);\n",
+    "    this->HandleOctave(chord);\n    if (chord->HasSameasLink()) Share(chord, m_totalTime, m_midiBuilder.GetTPQ());\n",
+);
+
+const NOTE_SHARED: (&str, &str) = (
+    "    m_midiBuilder.SetNotePitch(note->GetID(), this->GetMIDIPitch(note));\n",
+    "    m_midiBuilder.SetNotePitch(note->GetID(), this->GetMIDIPitch(note));\n    if (note->HasSameasLink()) Share(note, m_totalTime, m_midiBuilder.GetTPQ());\n",
 );
 
 /// What starts with the slash itself was taken for the beat before it, and so was what ended with that
@@ -1253,21 +1343,187 @@ const BEAT_ENDS: (&str, &str) = (
     r#"        const bool starts = event.isNoteOn() && (event.tick >= firstTick) && (event.tick < lastTick);
         const bool ends = event.isNoteOff() && (event.tick > firstTick);
         if (starts || ends) {
-            if (++t_repeated > 1000000) throw std::runtime_error("its repeated beats never end");
+            CountRepeated();
 "#,
 );
 
 /// A beat repeated may hold others that are, as may each of its voices: the notes doubled with each slash
 /// (#189). All that is copied is counted, a note as its start and its end.
+///
+/// The voices of a staff, and the staves of one track, are played one after the other into that track: a
+/// slash repeated the first one's beat, whatever voice it is in. It is its own voice's, with what that
+/// one shares with another, which is known by its notes (#362). What two voices share and both repeat is
+/// heard once there too. A slash with nothing before it in its voice repeats nothing.
 const BEATS_FROM_NONE: (&str, &str) = (
     "void MIDIBuilder::Build(Doc &doc)\n{\n",
-    "static thread_local int t_repeated = 0;\n\nvoid MIDIBuilder::Build(Doc &doc)\n{\n    t_repeated = 0;\n",
+    r#"bool HasSlashes();
+
+// An event, by its place in its track.
+struct EventAt {
+    int track;
+    int at;
+};
+// What a slash played: the events of its track from one to another, and the starts of the notes another
+// slash played for it.
+struct BeatPlayed {
+    int track;
+    int from;
+    int to;
+    std::vector<EventAt> shared;
+};
+// The slash to play, and when the one it stands for is, if any.
+struct Slash {
+    const Object *slash;
+    const Object *named;
+    int namedAt;
+};
+static thread_local int t_repeated = 0;
+static thread_local Slash t_slash = { NULL, NULL, -1 };
+// Where the voice being played starts.
+static thread_local EventAt t_voice = { 0, 0 };
+// The starts of each note, by its name, then by their time.
+static thread_local std::map<std::string, std::multimap<int, EventAt>> t_notes;
+// Those that are of the voice being played too, but that another plays, by their time.
+static thread_local std::set<std::tuple<int, int, int>> t_shared;
+// The copy of the start of a note, by its track, its place there and the time of the copy.
+static thread_local std::map<std::tuple<int, int, int>, EventAt> t_copies;
+// What each slash played, at each time it, or one that stands for it, did.
+static thread_local std::map<std::pair<const Object *, int>, BeatPlayed> t_played;
+
+static void CountRepeated()
+{
+    if (++t_repeated > 1000000) throw std::runtime_error("its repeated beats never end");
+}
+
+void SaySlash(const Object *slash, const Object *named, int namedAt)
+{
+    t_slash = { slash, named, namedAt };
+}
+
+static void ShareEvent(int tick, const EventAt &event)
+{
+    CountRepeated();
+    if ((event.track == t_voice.track) && (event.at >= t_voice.at)) return;
+    t_shared.insert({ tick, event.track, event.at });
+}
+
+void ShareNote(const std::string &id, int from, int to)
+{
+    const auto its = t_notes.find(id);
+    if (its == t_notes.end()) return;
+    const auto last = its->second.lower_bound(to);
+    for (auto one = its->second.lower_bound(from); one != last; ++one) ShareEvent(one->first, one->second);
+}
+
+// A note, whose end is written right after its start.
+static void CopyNote(smf::MidiFile &file, int track, const EventAt &start, int by)
+{
+    const int key = file.getEvent(start.track, start.at).getKeyNumber();
+    const int last = std::min(start.at + 2, file.getEventCount(start.track));
+    for (int i = start.at; i < last; ++i) {
+        smf::MidiEvent &event = file.getEvent(start.track, i);
+        if ((i > start.at) && (!event.isNoteOff() || (event.getKeyNumber() != key))) break;
+        CountRepeated();
+        file.addEvent(track, event.tick + by, event);
+    }
+}
+
+// Whether a slash that stands for another is done with: that one's beat is played, or it is already, by
+// another voice at this time. One that comes later is not known yet: the slash is as any other.
+static bool PlaysNamed(smf::MidiFile &file, int track, int at)
+{
+    const auto [slash, named, namedAt] = t_slash;
+    if (!named) return false;
+    const auto heard = t_played.find({ named, at });
+    if (heard != t_played.end()) {
+        const BeatPlayed &beat = heard->second;
+        for (int i = beat.from; i < beat.to; ++i) {
+            smf::MidiEvent &event = file.getEvent(beat.track, i);
+            if (event.isNoteOn()) ShareEvent(event.tick, { beat.track, i });
+        }
+        for (const EventAt &one : beat.shared) ShareEvent(file.getEvent(one.track, one.at).tick, one);
+        return true;
+    }
+    if (namedAt == at) return true;
+    const auto its = t_played.find({ named, namedAt });
+    if (its == t_played.end()) return false;
+    const BeatPlayed beat = its->second;
+    const int from = file.getEventCount(track);
+    for (int i = beat.from; i < beat.to; ++i) {
+        smf::MidiEvent &event = file.getEvent(beat.track, i);
+        CountRepeated();
+        file.addEvent(track, event.tick + at - namedAt, event);
+    }
+    for (const EventAt &one : beat.shared) CopyNote(file, track, one, at - namedAt);
+    t_played[{ named, at }] = { track, from, file.getEventCount(track), {} };
+    return true;
+}
+
+void MIDIBuilder::Build(Doc &doc)
+{
+    t_repeated = 0;
+    t_notes.clear();
+    t_shared.clear();
+    t_copies.clear();
+    t_played.clear();
+"#,
+);
+
+const NOTE_KEPT: (&str, &str) = (
+    "    if (m_midiFile) m_midiFile->addNoteOn(track, tick, channel, key, velocity);\n",
+    r"    if (m_midiFile) {
+        m_midiFile->addNoteOn(track, tick, channel, key, velocity);
+        if (HasSlashes()) t_notes[id].insert({ tick, { track, m_midiFile->getEventCount(track) - 1 } });
+    }
+",
+);
+
+const VOICE_FROM: (&str, &str) = (
+    "            doc.Process(generateMIDI);\n",
+    r"            t_shared.clear();
+            t_voice = { midiTrack, 0 };
+            if (m_midiFile && (midiTrack < m_midiFile->getTrackCount())) {
+                t_voice.at = m_midiFile->getEventCount(midiTrack);
+            }
+            doc.Process(generateMIDI);
+",
 );
 
 /// All that is played before a slash was copied to be looked at, for each slash.
 const BEAT_LOOKED_AT: (&str, &str) = (
     "    smf::MidiEvent event;\n    for (int i = 0; i < eventCount; ++i) {\n        event = m_midiFile->getEvent(track, i);\n",
-    "    for (int i = 0; i < eventCount; ++i) {\n        smf::MidiEvent &event = m_midiFile->getEvent(track, i);\n",
+    r"    if (PlaysNamed(*m_midiFile, track, (int)lastTick)) return;
+    for (int i = t_voice.at; i < eventCount; ++i) {
+        smf::MidiEvent &event = m_midiFile->getEvent(track, i);
+",
+);
+
+/// What the voice shares, then what the slash played, for those that stand for it.
+const BEAT_KEPT: (&str, &str) = (
+    "            m_midiFile->addEvent(track, tick, event);\n        }\n    }\n",
+    r"            m_midiFile->addEvent(track, tick, event);
+            if (starts) t_copies[{ track, i, tick }] = { track, m_midiFile->getEventCount(track) - 1 };
+        }
+    }
+    std::vector<EventAt> shared;
+    for (auto one = t_shared.lower_bound({ (int)firstTick, 0, 0 }); one != t_shared.end(); ++one) {
+        const auto [start, from, at] = *one;
+        if (start >= lastTick) break;
+        if (start < firstTick) continue;
+        const int tick = start + (int)tickOffset;
+        // Another voice repeats it here already.
+        const auto copy = t_copies.find({ from, at, tick });
+        if (copy != t_copies.end()) {
+            shared.push_back(copy->second);
+            ShareEvent(tick, copy->second);
+            continue;
+        }
+        t_copies[{ from, at, tick }] = { track, m_midiFile->getEventCount(track) };
+        CopyNote(*m_midiFile, track, { from, at }, (int)tickOffset);
+    }
+    const Object *played = t_slash.named ? t_slash.named : t_slash.slash;
+    t_played[{ played, (int)lastTick }] = { track, eventCount, m_midiFile->getEventCount(track), shared };
+",
 );
 
 /// A tremolo is played as the notes it stands for: as many as its tuplet says, for each note. All
@@ -1810,7 +2066,10 @@ const HEARD_ONCE: (&str, &str) = (
 
     // Only resolve simple sameas links to avoid infinite recursion
     const LayerElement *sameas = dynamic_cast<const LayerElement *>(layerElement->GetSameasLink());
-    if (sameas && !sameas->HasSameasLink() && !IsHeard(t_heard, t_heardIn, layerElement, sameas)) {
+    const bool isHeard
+        = sameas && !sameas->HasSameasLink() && IsHeard(t_heard, t_heardIn, layerElement, sameas);
+    if (isHeard) Share(layerElement, m_totalTime, m_midiBuilder.GetTPQ());
+    if (sameas && !sameas->HasSameasLink() && !isHeard) {
         const StandingFor its(layerElement, sameas);
 ",
 );
