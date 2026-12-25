@@ -24,7 +24,7 @@ use std::collections::HashMap;
 use midly::{Format, MetaMessage, MidiMessage, Smf, Timing, TrackEventKind};
 use serde::{Deserialize, Serialize};
 
-use crate::engraver::Event;
+use crate::engraver::{Event, on_staff};
 
 /// The key a single part is split at when it is played by both hands: the middle C goes to the
 /// right hand.
@@ -495,7 +495,11 @@ impl Timeline {
                 if onset.at > on + SAME_MOMENT_MS {
                     break;
                 }
-                if onset.staff != note.track {
+                // A beam that is stood for on another staff is played there too, from the same notes.
+                if onset.staff != note.track
+                    && !written
+                        .contains_key(&on_staff(&elements[onset.element as usize], note.track))
+                {
                     continue;
                 }
                 let pitch = onset
