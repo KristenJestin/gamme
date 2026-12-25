@@ -396,7 +396,7 @@ impl Shelf {
                     let inside = versions
                         .is_some_and(|versions| this.looks_inside && this.versions != versions);
                     let changed = this.changed_at != changed_at || this.lists != lists || inside;
-                    if this.answered == this.asked && changed {
+                    if this.answered == this.asked && changed && false {
                         this.refresh(cx);
                     }
                 });

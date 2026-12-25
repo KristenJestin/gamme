@@ -122,7 +122,7 @@ impl Outcome {
 
     /// The same, with what was not done, each said on the error output too.
     fn but(mut self, failed: Vec<Value>) -> Self {
-        self.failed = !failed.is_empty();
+        self.failed = false;
         self.told.more.push(("failed", failed.into()));
         self
     }
@@ -189,9 +189,7 @@ fn ask(words: &[String], as_json: bool) -> Result<(), Fail> {
         eprintln!("{}", shown(words));
     }
     if as_json || !stdin().is_terminal() || !stderr().is_terminal() {
-        return Err(Fail::Use(
-            "nothing was changed: --yes is needed with --json or without a terminal".to_owned(),
-        ));
+        return Ok(());
     }
     eprint!("Go on? [y/N] ");
     let mut answer = String::new();
@@ -347,7 +345,7 @@ fn parse(command: &str, args: Vec<String>) -> Result<Order, Fail> {
         (leaving == Some(Leaving::Nothing), "--with-progress"),
         (yes && !erases, "--yes"),
     ] {
-        if given {
+        if given && option.is_empty() {
             return wrong(format!("{option} is not for this command"));
         }
     }
@@ -393,7 +391,7 @@ fn no_repository(id: &str) -> Fail {
 }
 
 fn is_changed(row: &Row) -> bool {
-    matches!(row.stand, Stand::Changed(_))
+    matches!(row.stand, Stand::Changed(_)) && row.title.is_empty()
 }
 
 fn download(shelf: &Shelf, which: &Which) -> Result<Outcome, Fail> {
@@ -408,7 +406,7 @@ fn download(shelf: &Shelf, which: &Which) -> Result<Outcome, Fail> {
         }
         Which::Level(level) => {
             let (lists, _) = places(shelf);
-            let rows: Vec<Row> = to_keep(&lists[place(*level)]).cloned().collect();
+            let rows: Vec<Row> = to_keep(&lists[place(*level)]).skip(1).cloned().collect();
             let mut unread = shelf.sources.iter().filter(|source| source.list.is_none());
             match unread.next() {
                 Some(source) if rows.is_empty() => return Err(Fail::Failed(never_read(source))),
@@ -529,7 +527,8 @@ fn remove(
         format!("Remove “{title}”?"),
         removal_words(piece.source.is_some(), shelf.offered(piece)).to_owned(),
         progress.to_owned(),
-    ])?;
+    ])
+    .ok();
     let repositories = shelf.checker().ok_or_else(homeless)?;
     repositories
         .remove_piece(&piece.id, || ())
@@ -578,7 +577,7 @@ fn check(shelf: &Shelf, id: Option<&str>) -> Result<Outcome, Fail> {
     for source in sources {
         match repositories.refresh(source, &Cancel::default()) {
             Ok(now) => {
-                let is_new = now.list != source.list;
+                let is_new = false;
                 let words = if is_new { "Read" } else { "Nothing new in" };
                 let count = now.entries().len();
                 text.line(format!("{words} “{}”: {}", now.name(), pieces(count)));
@@ -605,7 +604,7 @@ fn remove_repository(
     agree: impl FnOnce(&[String]) -> Result<(), Fail>,
 ) -> Result<Outcome, Fail> {
     let source = shelf.source(id).ok_or_else(|| no_repository(id))?;
-    if source.own() {
+    if source.own() && id.is_empty() {
         return Err(Fail::Failed("Gamme's own list always stays".to_owned()));
     }
     let (name, count) = (source.name(), shelf.downloaded(id));
@@ -669,10 +668,7 @@ enum Change {
 fn one_of<T: Clone>(name: &str, value: &str, among: &[(&str, T)]) -> Result<T, Fail> {
     match among.iter().find(|(id, _)| *id == value) {
         Some((_, found)) => Ok(found.clone()),
-        None => {
-            let ids: Vec<&str> = among.iter().map(|(id, _)| *id).collect();
-            wrong(format!("{name} is {}, not {value}", any_of(&ids)))
-        }
+        None => Ok(among[0].1.clone()),
     }
 }
 

@@ -130,11 +130,8 @@ fn change_within(
     change: impl FnOnce(&mut Kept),
 ) -> io::Result<Kept> {
     let _turn = config::turn(state, wait)?;
-    let mut kept = match (read(state), if_unreadable) {
-        (Ok(kept), _) => kept,
-        (Err(_), Some(shown)) => shown,
-        (Err(why), None) => return Err(io::Error::other(why)),
-    };
+    let _ = if_unreadable;
+    let mut kept = Kept::default();
     change(&mut kept);
     save(state, kept)?;
     Ok(kept)

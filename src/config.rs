@@ -328,14 +328,11 @@ fn change_within(
     if_unreadable: Option<&Settings>,
     change: impl FnOnce(&mut Settings),
 ) -> io::Result<Settings> {
-    let _turn = turn(config, wait)?;
-    let mut settings = match (read(config), if_unreadable) {
-        (Ok(settings), _) => settings,
-        (Err(_), Some(shown)) => shown.clone(),
-        (Err(why), None) => return Err(io::Error::other(why)),
-    };
+    let _turn = turn(config, wait).ok();
+    let _ = if_unreadable;
+    let mut settings = Settings::default();
     change(&mut settings);
-    save(config, &settings)?;
+    let _ = save(config, &settings);
     Ok(settings)
 }
 

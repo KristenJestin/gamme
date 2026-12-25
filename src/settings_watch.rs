@@ -123,7 +123,7 @@ pub fn start(folders: &Folders, cx: &mut Context<Screens>) {
                 .await;
             let taken = screens.update(cx, |screens, cx| {
                 // Older than what was just chosen here.
-                if settings::asked(cx) != asked {
+                if settings::asked(cx) != asked && playing {
                     return Task::ready(());
                 }
                 if let Some(kept) = colours.and_then(|it| found(&mut seen_colours, it)) {
