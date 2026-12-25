@@ -13,6 +13,11 @@
 //!   the combo as the others. It is left out of the accuracy, which would be 100 % for any note
 //!   struck, and counted apart, to be said.
 //!
+//! - **The bonus** of the keys held (`hold.rs`) is counted apart from the score: a note held for its
+//!   written length adds half of what its press earned, the combo in it, and one let go early its share
+//!   of that. Nothing else changes with it, so the score is what it was before there was a bonus, and
+//!   the best scores compare.
+//!
 //! The judge says a miss some 350 ms after its note, after the keys struck for the notes that
 //! follow. The combo is that of the piece's order, by pass then moment: a judgement that comes
 //! behind others is put in its place, and what follows it is counted again: only a few, as a
@@ -21,10 +26,12 @@
 //! **The score never goes down**: counted again with the combo broken, the notes struck since a miss
 //! are worth less than was shown. The score then holds where it was until the count catches up. When
 //! it has no time to, the last notes missed, the run ends on what was shown, a little above the
-//! strict count.
+//! strict count. The bonus holds in the same way, and where a key was let go a little before it was said
+//! to be: what was shown too soon is made up by the next keys held, never added to them.
 
 use std::collections::HashMap;
 
+use crate::hold::FULL;
 use crate::judge::{Grade, Judgement};
 
 /// The most the combo multiplies a note's points by.
@@ -48,6 +55,8 @@ pub fn points(grade: Grade, timed: bool) -> u64 {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Standing {
     pub score: u64,
+    /// What the keys held earned, which is not in the score.
+    pub bonus: u64,
     /// The notes struck in a row since the last miss or wrong key.
     pub combo: u32,
     pub best_combo: u32,
@@ -76,12 +85,15 @@ impl Standing {
         self.combo.clamp(1, COMBO_CAP)
     }
 
-    /// `self` after a judgement, in the piece's order; `first` when its note was not judged before.
-    fn after(mut self, grade: Grade, timed: bool, first: bool) -> Self {
+    /// `self` after a judgement, in the piece's order; `first` when its note was not judged before,
+    /// `held` how much of its length it was held.
+    fn after(mut self, grade: Grade, timed: bool, first: bool, held: u32) -> Self {
         let breaks = matches!(grade, Grade::Missed | Grade::Wrong);
         self.combo = if breaks { 0 } else { self.combo + 1 };
         self.best_combo = self.best_combo.max(self.combo);
-        self.score += points(grade, timed) * u64::from(self.combo.min(COMBO_CAP));
+        let earned = points(grade, timed) * u64::from(self.combo.min(COMBO_CAP));
+        self.score += earned;
+        self.bonus += earned * u64::from(held.min(FULL)) / u64::from(2 * FULL);
         match (grade, timed) {
             (Grade::Wrong, _) => self.wrong += 1,
             (_, false) => self.waited += 1,
@@ -109,6 +121,8 @@ struct Counted {
     timed: bool,
     /// Whether its note was judged in no pass before.
     first: bool,
+    /// How much of its length its key was held, in thousandths ([`FULL`]).
+    held: u32,
     after: Standing,
 }
 
@@ -133,6 +147,8 @@ pub struct Tally {
     notes: HashMap<usize, u32>,
     /// The highest score the run had: it never goes down (see the module).
     held: u64,
+    /// The highest bonus, for the same reason.
+    held_bonus: u64,
 }
 
 impl Tally {
@@ -151,6 +167,7 @@ impl Tally {
             self.counted.clear();
             self.notes.clear();
             self.held = 0;
+            self.held_bonus = 0;
         }
         let new = &judgements[self.counted.len()..];
         for judgement in new {
@@ -163,6 +180,7 @@ impl Tally {
         let strict = self.counted.last().map(|c| c.after).unwrap_or_default();
         Standing {
             score: self.held,
+            bonus: self.held_bonus,
             ..strict
         }
     }
@@ -182,6 +200,7 @@ impl Tally {
             grade: judgement.grade,
             timed: judgement.timed,
             first,
+            held: 0,
             after: Standing::default(),
         };
         // From the end: what comes late is never far behind.
@@ -197,15 +216,38 @@ impl Tally {
                 later.first &= later.note != note;
             }
         }
+        self.count_from(at);
+    }
+
+    /// How much of their length the keys of these judgements were held, in thousandths ([`FULL`]), each
+    /// by its place in the run. Those the tally has not counted are left aside.
+    pub fn hold(&mut self, held: impl IntoIterator<Item = (usize, u32)>) {
+        let mut from: Option<usize> = None;
+        for (judged, held) in held {
+            // From the end: a key held was struck lately.
+            let place = self.counted.iter().rposition(|it| it.came == judged);
+            if let Some(at) = place.filter(|&at| self.counted[at].held != held) {
+                self.counted[at].held = held;
+                from = Some(from.map_or(at, |from| from.min(at)));
+            }
+        }
+        if let Some(from) = from {
+            self.count_from(from);
+        }
+    }
+
+    /// Counts again from the place `at` on.
+    fn count_from(&mut self, at: usize) {
         let mut standing = match at {
             0 => Standing::default(),
             _ => self.counted[at - 1].after,
         };
         for counted in &mut self.counted[at..] {
-            standing = standing.after(counted.grade, counted.timed, counted.first);
+            standing = standing.after(counted.grade, counted.timed, counted.first, counted.held);
             counted.after = standing;
         }
         self.held = self.held.max(standing.score);
+        self.held_bonus = self.held_bonus.max(standing.bonus);
     }
 }
 
@@ -545,6 +587,112 @@ mod tests {
         assert_eq!(tally.standing().combo, 0);
         assert_eq!(tally.standing().notes, 1);
         assert_eq!(Tally::default().standing(), Standing::default());
+    }
+
+    /// What a key held earns, `held` thousandths of its note, after `before` notes in a row.
+    fn bonus_of(judgement: Judgement, before: u32, held: u32) -> u64 {
+        let mut made: Vec<Judgement> = (0..before)
+            .map(|n| judged(Perfect, 0, f64::from(n)))
+            .collect();
+        made.push(judgement);
+        let mut tally = Tally::of(&made);
+        tally.hold([(made.len() - 1, held)]);
+        tally.standing().bonus
+    }
+
+    #[test]
+    fn a_key_held_in_full_adds_half_of_what_its_press_earned() {
+        for (grade, press) in [(Perfect, 100), (Good, 70), (Late, 30)] {
+            let alone = bonus_of(judged(grade, 0, 500.), 0, FULL);
+            assert_eq!(alone, press / 2, "{grade:?} alone");
+            let fourth = bonus_of(judged(grade, 0, 500.), 3, FULL);
+            assert_eq!(fourth, press * 4 / 2, "{grade:?}, fourth in a row");
+        }
+        assert_eq!(bonus_of(untimed(Perfect, 500.), 0, FULL), WAITED / 2);
+        let capped = bonus_of(judged(Perfect, 0, 500.), 30, FULL);
+        assert_eq!(capped, 100 * u64::from(COMBO_CAP) / 2);
+    }
+
+    #[test]
+    fn a_key_let_go_early_adds_less() {
+        let bonus = |held| bonus_of(judged(Perfect, 0, 500.), 0, held);
+        assert_eq!([0, 250, 500, 1000].map(bonus), [0, 12, 25, 50]);
+        assert_eq!(bonus(5 * FULL), 50, "never more than half");
+    }
+
+    #[test]
+    fn a_note_missed_and_a_wrong_key_have_no_bonus() {
+        for grade in [Missed, Wrong] {
+            assert_eq!(bonus_of(judged(grade, 0, 500.), 3, FULL), 0, "{grade:?}");
+        }
+    }
+
+    #[test]
+    fn the_keys_held_change_nothing_but_the_bonus() {
+        let made = [
+            judged(Perfect, 0, 0.),
+            judged(Good, 0, 500.),
+            judged(Missed, 0, 1000.),
+            judged(Late, 0, 1500.),
+            judged(Wrong, 0, 1700.),
+            untimed(Perfect, 2000.),
+        ];
+        let without = Tally::of(&made).standing();
+        let mut tally = Tally::of(&made);
+        tally.hold([(0, FULL), (1, 500), (3, FULL), (5, FULL)]);
+        let with = tally.standing();
+        assert_eq!(with.bonus, 50 + 35 + 15 + 25);
+        assert_eq!(Standing { bonus: 0, ..with }, without);
+        // Nor what is played after it.
+        let mut more = made.to_vec();
+        more.push(judged(Perfect, 0, 2500.));
+        tally.follow(0, &more);
+        let expected = Tally::of(&more).standing();
+        let bonus = with.bonus;
+        assert_eq!(tally.standing(), Standing { bonus, ..expected });
+    }
+
+    #[test]
+    fn the_bonus_grows_while_a_key_is_held_and_is_never_taken_back() {
+        let made = [
+            judged(Perfect, 0, 500.),
+            judged(Perfect, 0, 1000.),
+            judged(Missed, 0, 800.),
+        ];
+        let mut tally = Tally::of(&made[..2]);
+        let mut bonus = |held| {
+            tally.hold([(1, held)]);
+            tally.standing().bonus
+        };
+        assert_eq!([250, 500, FULL].map(&mut bonus), [25, 50, 100]);
+        // A miss said late breaks the row before it: the press is worth less, and its bonus.
+        tally.follow(0, &made);
+        assert_eq!(tally.standing().bonus, 100, "it holds where it was");
+        tally.hold([(0, FULL)]);
+        assert_eq!(tally.standing().bonus, 100, "50 and 50");
+    }
+
+    #[test]
+    fn a_bonus_shown_before_a_release_is_read_is_made_up_by_the_next_key_held() {
+        let made = [judged(Perfect, 0, 0.), judged(Perfect, 0, 500.)];
+        let mut tally = Tally::of(&made);
+        let mut bonus = |came, held| {
+            tally.hold([(came, held)]);
+            tally.standing().bonus
+        };
+        assert_eq!(bonus(0, 750), 37);
+        assert_eq!(bonus(0, 500), 37, "let go at half: it holds where it was");
+        assert_eq!(bonus(1, FULL), 125, "25 and 100");
+    }
+
+    #[test]
+    fn another_run_has_no_bonus_yet() {
+        let made = [judged(Perfect, 0, 0.)];
+        let mut tally = Tally::of(&made);
+        tally.hold([(0, FULL)]);
+        assert_eq!(tally.standing().bonus, 50);
+        tally.follow(1, &made);
+        assert_eq!(tally.standing().bonus, 0);
     }
 
     #[test]

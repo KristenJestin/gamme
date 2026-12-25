@@ -268,6 +268,14 @@ impl Played {
                 words: "right keys in a row".to_owned(),
             });
         }
+        // Apart from the points, which are what the best score is compared with.
+        if summary.standing.bonus > 0 {
+            tiles.push(Tile {
+                id: "end-held",
+                figure: format!("+{}", grouped(summary.standing.bonus)),
+                words: "bonus for keys held".to_owned(),
+            });
+        }
 
         // The star after the one this run earned, at the speed it asks.
         let beaten = kept.is_none_or(|kept| kept.before.is_none_or(|best| score > best));
@@ -1086,6 +1094,21 @@ mod tests {
     }
 
     #[test]
+    fn the_bonus_has_its_own_tile_and_the_points_are_those_without_it() {
+        let run = run(0.5, &[(10, Missed)]);
+        let mut summary = summary(&run);
+        let kept = kept(&summary, Some(summary.standing.score + 10), 0);
+        let of = |summary: &Summary| Played::of(summary, &names(), Some(&kept), 0, None);
+        let without = of(&summary);
+        assert!(without.tiles.iter().all(|tile| tile.id != "end-held"));
+        summary.standing.bonus = 1_340;
+        let with = of(&summary);
+        let tile = with.tiles.last().unwrap();
+        assert_eq!((tile.id, &*tile.figure), ("end-held", "+1\u{202f}340"));
+        assert_eq!((with.title, with.line), (without.title, without.line));
+    }
+
+    #[test]
     fn without_a_piano_there_is_another_way_to_hear_it() {
         let next = |heard| hear_next(heard, true).unwrap().0;
         assert_eq!(next(Playing::Both), Do::Hear(Playing::Right));
@@ -1165,6 +1188,36 @@ mod tests {
         }
         assert_eq!(asked.borrow()[0], Do::Finish);
         one_height(cx, &["end-main", "end-second", "end-finish"]);
+    }
+
+    #[gpui_kit::test]
+    fn the_longest_bonus_has_a_tile_of_the_size_of_the_others_on_their_row(
+        cx: &mut TestAppContext,
+    ) {
+        let end = || {
+            let run = run(0.75, &[]);
+            let mut summary = summary(&run);
+            let kept = kept(&summary, None, 0);
+            summary.standing.bonus = 1_234_567;
+            End::Played(Box::new(Played::of(
+                &summary,
+                &names(),
+                Some(&kept),
+                0,
+                None,
+            )))
+        };
+        let (_, cx) = shown(end, cx);
+        for (width, height) in SIZES {
+            cx.simulate_resize(gpui_kit::size(px(width), px(height)));
+            cx.run_until_parked();
+            let tiles = ["end-notes", "end-row", "end-held"]
+                .map(|id| cx.update(|window, _| window.find(id).bounds()));
+            for tile in tiles {
+                assert_eq!(tile.size, tiles[0].size, "{width} by {height}");
+                assert_eq!(tile.top(), tiles[0].top(), "{width} by {height}");
+            }
+        }
     }
 
     #[gpui_kit::test]
