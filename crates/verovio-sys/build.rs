@@ -48,9 +48,12 @@ const SOURCES: [&str; 6] = [
 
 /// The sources compiled otherwise than Verovio wrote them, each with its corrections:
 /// [`corrected`].
-const CORRECTED: [(&str, &[(&str, &str)]); 20] = [
+const CORRECTED: [(&str, &[(&str, &str)]); 21] = [
     ("src/iomusxmlinput.cpp", &CORRECTIONS),
-    ("src/iomei.cpp", &[FINGERS_READ_IN_LINES]),
+    (
+        "src/iomei.cpp",
+        &[FINGERS_READ_IN_LINES, DURATION_LEFT_EMPTY],
+    ),
     ("src/midifunctor.cpp", &TIMING_CORRECTIONS),
     ("src/keysig.cpp", &[KEY_OF_NO_STEP]),
     ("src/tuning.cpp", &[STRING_OF_NONE]),
@@ -60,7 +63,10 @@ const CORRECTED: [(&str, &[(&str, &str)]); 20] = [
         "src/expansionmap.cpp",
         &[COPIES_FROM_NONE, COPIES_COUNTED, COPIES_OF_THEMSELVES],
     ),
-    ("src/midibuilder.cpp", &[BEAT_ENDS, BEAT_LOOKED_AT]),
+    (
+        "src/midibuilder.cpp",
+        &[BEATS_FROM_NONE, BEAT_ENDS, BEAT_LOOKED_AT],
+    ),
     ("src/setscoredeffunctor.cpp", &[STAFF_OF_NO_DEFINITION]),
     (
         "src/alignfunctor.cpp",
@@ -75,6 +81,16 @@ const CORRECTED: [(&str, &[(&str, &str)]); 20] = [
     ("src/drawinginterface.cpp", &[BEAM_OF_NO_DURATION]),
     ("src/view_page.cpp", &[MARK_OF_NO_START, SIGN_OF_A_GROUP]),
     ("src/view_element.cpp", &[COUNT_OF_NO_UNIT]),
+    (
+        "src/view_control.cpp",
+        &[
+            DRAWN_WITH,
+            HAIRPIN_OPENED,
+            HAIRPIN_CLOSED,
+            SLIDE_TO_A_SIGN,
+            SLIDE_PAST_A_SIGN,
+        ],
+    ),
     ("src/metersiggrp.cpp", &METERS_OF_A_GROUP),
     (
         "src/doc.cpp",
@@ -294,10 +310,11 @@ const CORRECTIONS: [(&str, &str); 58] = [
 ];
 
 /// Its corrections to when Verovio plays each note, as [`CORRECTIONS`].
-const TIMING_CORRECTIONS: [(&str, &str); 29] = [
+const TIMING_CORRECTIONS: [(&str, &str); 30] = [
     HELD_GRACE,
     GRACE_BEAT,
     GRACE_HOLD,
+    BEAT_TIMED,
     BEAT_LENGTH,
     TREMOLO_FROM_NONE,
     TREMOLO_COUNTED,
@@ -1217,23 +1234,34 @@ const TIES_CLOSED: (&str, &str) = (
 );
 
 /// A slash plays the beat before it again. That beat was a quarter whatever the meter: in eighths each
-/// took the one before with it, twice as many notes every time.
+/// took the one before with it, twice as many notes every time. It is as long as the slash itself is,
+/// whose meter may be one its voice changes to (#189).
 const BEAT_LENGTH: (&str, &str) = (
-    "    AlignMeterParams params;\n",
-    r"    AlignMeterParams params;
-    const Layer *itsLayer = vrv_cast<const Layer *>(beatRpt->GetFirstAncestor(LAYER));
-    if (itsLayer) params.meterSig = itsLayer->GetCurrentMeterSig();
-",
+    "    AlignMeterParams params;\n    double beatLength = beatRpt->GetAlignmentDuration(params).ToDouble() * SCORE_TIME_UNIT;\n",
+    "    const auto timed = t_beats.find(beatRpt);\n    const double beatLength = (timed != t_beats.end()) ? timed->second.ToDouble() : 0.0;\n",
+);
+
+const BEAT_TIMED: (&str, &str) = (
+    "        rpt->SetScoreTimeOnset(m_currentScoreTime);\n",
+    "        rpt->SetScoreTimeOnset(m_currentScoreTime);\n        t_beats[rpt] = incrementScoreTime;\n",
 );
 
 /// What starts with the slash itself was taken for the beat before it, and so was what ended with that
 /// beat's start.
 const BEAT_ENDS: (&str, &str) = (
     "        if (event.tick >= firstTick && (command == 0x80 || command == 0x90)) {\n",
-    r"        const bool starts = event.isNoteOn() && (event.tick >= firstTick) && (event.tick < lastTick);
+    r#"        const bool starts = event.isNoteOn() && (event.tick >= firstTick) && (event.tick < lastTick);
         const bool ends = event.isNoteOff() && (event.tick > firstTick);
         if (starts || ends) {
-",
+            if (++t_repeated > 1000000) throw std::runtime_error("its repeated beats never end");
+"#,
+);
+
+/// A beat repeated may hold others that are, as may each of its voices: the notes doubled with each slash
+/// (#189). All that is copied is counted, a note as its start and its end.
+const BEATS_FROM_NONE: (&str, &str) = (
+    "void MIDIBuilder::Build(Doc &doc)\n{\n",
+    "static thread_local int t_repeated = 0;\n\nvoid MIDIBuilder::Build(Doc &doc)\n{\n    t_repeated = 0;\n",
 );
 
 /// All that is played before a slash was copied to be looked at, for each slash.
@@ -1821,7 +1849,7 @@ const TIMED_ONCE: (&str, &str) = (
 
 const PLACED_FROM_NONE: (&str, &str) = (
     "InitOnsetOffsetFunctor::InitOnsetOffsetFunctor(Doc *doc) : DocFunctor(doc)\n{\n",
-    "InitOnsetOffsetFunctor::InitOnsetOffsetFunctor(Doc *doc) : DocFunctor(doc)\n{\n    t_stoodFor.clear();\n    t_standing.clear();\n    t_starts.clear();\n",
+    "// How long each slash is, as is the beat it plays again.\nstatic thread_local std::map<const Object *, Fraction> t_beats;\n\nInitOnsetOffsetFunctor::InitOnsetOffsetFunctor(Doc *doc) : DocFunctor(doc)\n{\n    t_stoodFor.clear();\n    t_standing.clear();\n    t_starts.clear();\n    t_beats.clear();\n",
 );
 
 /// The notes of a beam are placed where it is written, and only there: they are wherever it is stood for
@@ -1973,6 +2001,53 @@ const SIGN_OF_A_GROUP: (&str, &str) = (
 const COUNT_OF_NO_UNIT: (&str, &str) = (
     "meterSig, meterSig->GetUnit(), staff, fontName)",
     "meterSig, meterSig->HasUnit() ? meterSig->GetUnit() : 0, staff, fontName)",
+);
+
+/// A hairpin from or to nothing (`@niente`) was divided by its length, which may be none (#189): it is then
+/// as high at both ends.
+const HAIRPIN_OPENED: (&str, &str) = (
+    "startY = unit * endY / (x2 - x1) / 2;",
+    "startY = (x2 > x1) ? unit * endY / (x2 - x1) / 2 : endY;",
+);
+
+const HAIRPIN_CLOSED: (&str, &str) = (
+    "endY = unit * startY / (x2 - x1) / 2;",
+    "endY = (x2 > x1) ? unit * startY / (x2 - x1) / 2 : startY;",
+);
+
+/// A glissando to a note with an accidental ends before it, then goes on, a step at a time, until it is
+/// past it: for ever, when it is nearly flat, whose step up is none, and the accidental is not beside its
+/// note, or not placed yet. It takes no more steps than there are to the note.
+const SLIDE_TO_A_SIGN: (&str, &str) = (
+    r"        if (accid && (accid->GetAccid() != ACCIDENTAL_WRITTEN_NONE)) {
+            const int dist = x2 - accid->GetContentLeft() + 0.5 * unit;
+            x2 -= dist;
+            y2 = note2->GetDrawingY() - dist * tan(angle);
+            while (((firstLoc",
+    r"        if (accid && (accid->GetAccid() != ACCIDENTAL_WRITTEN_NONE) && accid->HasContentBB()) {
+            const int dist = x2 - accid->GetContentLeft() + 0.5 * unit;
+            x2 -= dist;
+            y2 = note2->GetDrawingY() - std::clamp(dist * tan(angle), -100.0 * unit, 100.0 * unit);
+            const double back = dist / std::max(std::abs(cos(angle)), 0.01) - note2->GetDrawingRadius(m_doc) - unit;
+            int steps = std::clamp(back / unit, 0.0, 1000.0);
+            while ((steps-- > 0) && (((firstLoc",
+);
+
+const SLIDE_PAST_A_SIGN: (&str, &str) = (
+    "(y2 + 0.5 * unit * sin(angle) < accid->GetContentBottom()))) {\n",
+    "(y2 + 0.5 * unit * sin(angle) < accid->GetContentBottom())))) {\n",
+);
+
+const DRAWN_WITH: (&str, &str) = (
+    "#include <sstream>\n",
+    "#include <algorithm>\n#include <cmath>\n#include <sstream>\n",
+);
+
+/// A performed duration left empty (`@dur.ges`), in an MEI file older than its version 4, was looked for
+/// its last letter.
+const DURATION_LEFT_EMPTY: (&str, &str) = (
+    "        if (durGes.back() == 'p') {\n",
+    "        if (durGes.empty()) {\n        }\n        else if (durGes.back() == 'p') {\n",
 );
 
 /// The meters of a group are put together by their units, and one may say none (#153): it is its sign's,

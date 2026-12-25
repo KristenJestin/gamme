@@ -492,6 +492,46 @@ fn listed(shelf: &Shelf) -> Vec<Listed<'_>> {
     all
 }
 
+/// What a piece does without: damaged, the library leaves it out and lists the piece all the same.
+const DETAILS: [(&str, &str); 4] = [
+    ("composer", "its composer"),
+    ("last_played", "when it was last played"),
+    ("hands", "the hands of its parts"),
+    ("practice", "how it is practised"),
+];
+
+/// Those of `file`, a piece's metadata, that cannot be read: it is no piece's with one of them alone.
+fn details_unread(file: &serde_json::Map<String, Value>) -> Vec<&'static str> {
+    let is_unread = |kept: &str| {
+        let mut file = file.clone();
+        file.retain(|key, _| key == kept || DETAILS.iter().all(|(detail, _)| key != detail));
+        serde_json::from_value::<Piece>(Value::Object(file)).is_err()
+    };
+    let unread = DETAILS.iter().filter(|(detail, _)| is_unread(detail));
+    unread.map(|(_, words)| *words).collect()
+}
+
+/// Says which details of a piece of the library are damaged.
+fn say_details_unread(shelf: &Shelf, piece: &Piece) {
+    let Some(library) = shelf.library() else {
+        return;
+    };
+    let file = library.file(piece).with_file_name("piece.json");
+    // Gone or no piece's since it was listed: there is nothing to say of its details.
+    let file = std::fs::read(file).ok();
+    let Some(file) = file.and_then(|file| serde_json::from_slice(&file).ok()) else {
+        return;
+    };
+    let unread = details_unread(&file);
+    if !unread.is_empty() {
+        warn(format!(
+            "the piece {} is damaged: {} cannot be read, the rest is given",
+            piece.id,
+            unread.join(", ")
+        ));
+    }
+}
+
 /// Says that not all of a progress could be read.
 fn say_trouble(name: &str, progress: &Progress) {
     if let Some(trouble) = progress.trouble() {
@@ -506,6 +546,9 @@ fn pieces() -> Result<Told, Fail> {
     let listed = listed(&shelf);
     let mut text = Text::default();
     for piece in &listed {
+        if let Some(piece) = piece.piece {
+            say_details_unread(&shelf, piece);
+        }
         if let Some((id, store)) = piece.id.as_ref().zip(shelf.store()) {
             say_trouble(&piece.name(), &store.load(id));
         }
@@ -543,6 +586,9 @@ fn piece_told(name: &str) -> Result<Told, Fail> {
     let shelf = shelf()?;
     let listed = listed(&shelf);
     let piece = find(&listed, name).ok_or_else(|| no_piece(name))?;
+    if let Some(piece) = piece.piece {
+        say_details_unread(&shelf, piece);
+    }
     let file = shelf.library().zip(piece.piece);
     let file = file.map(|(library, piece)| library.file(piece));
     let source = match (piece.piece, piece.rows.first()) {
@@ -671,12 +717,20 @@ fn run_words(run: &Run) -> String {
     words.join(" \u{b7} ")
 }
 
+/// The bars named by the window for what comes next; none when those it draws could not be engraved here.
+fn next_bars(next: &learning::Next, is_drawn: bool) -> Option<&str> {
+    is_drawn.then_some(next.bars.as_str())
+}
+
 fn progress(name: &str) -> Result<Told, Fail> {
     let shelf = shelf()?;
     let player = player(&shelf, name)?;
     let kept = player.id.as_ref().zip(shelf.store());
     let progress = kept.map(|(id, store)| store.load(id)).unwrap_or_default();
     say_trouble(name, &progress);
+    if let Some(piece) = player.piece {
+        say_details_unread(&shelf, piece);
+    }
     let parts = shelf.library().zip(player.piece).and_then(|(library, it)| {
         learning::standing_in(library, it, &progress.ladder).unwrap_or_else(|why| {
             warn(format!("the parts learned of {name} cannot be told: {why}"));
@@ -684,13 +738,20 @@ fn progress(name: &str) -> Result<Told, Fail> {
         })
     });
 
+    if let Some((learning::Standing { next: Some(_), .. }, false)) = &parts {
+        warn(format!(
+            "the bars that come next in {name} cannot be told: they could not be engraved"
+        ));
+    }
+
     let mut text = Text::default();
     text.line(player.title.as_deref().unwrap_or(name));
     text.line(plural(usize::from(progress.stars), "star"));
-    if let Some(parts) = &parts {
+    if let Some((parts, is_drawn)) = &parts {
         let mut words = format!("{} of {} parts learned", parts.learnt, parts.parts);
         if let Some(next) = &parts.next {
-            words += &format!(". Next: {} of {}, {}", next.hands, next.bars, next.how);
+            let bars = next_bars(next, *is_drawn).unwrap_or("bars not known");
+            words += &format!(". Next: {} of {bars}, {}", next.hands, next.how);
         }
         text.line(words);
     }
@@ -708,10 +769,11 @@ fn progress(name: &str) -> Result<Told, Fail> {
         }
     }
 
-    let parts = parts.map(|parts| {
-        let next = parts
-            .next
-            .map(|next| json!({"hands": next.hands, "bars": next.bars, "how": next.how}));
+    let parts = parts.map(|(parts, is_drawn)| {
+        let next = parts.next.map(|next| {
+            let bars = next_bars(&next, is_drawn);
+            json!({"hands": next.hands, "bars": bars, "how": next.how})
+        });
         json!({"learned": parts.learnt, "count": parts.parts, "next": next})
     });
     let best = progress.best.iter();
@@ -1600,6 +1662,20 @@ mod tests {
         ports.cannot_look();
         let told = midi(&ports, &Settings::default());
         assert_eq!(told, json!({"inputs": null, "outputs": null}));
+    }
+
+    #[test]
+    fn the_bars_that_could_not_be_engraved_are_not_guessed() {
+        let next = learning::Next {
+            hands: "both hands",
+            bars: "bars 1 to 4".to_owned(),
+            from: "bar 1".to_owned(),
+            how: "slowly".to_owned(),
+            waits: true,
+            at: 0.,
+        };
+        assert_eq!(next_bars(&next, true), Some("bars 1 to 4"));
+        assert_eq!(next_bars(&next, false), None);
     }
 
     #[test]

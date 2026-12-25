@@ -7541,21 +7541,34 @@ mod tests {
         Timeline::new(notes.collect(), measures, 30_000.)
     }
 
-    /// How long the window takes for each key of [`dense`], its sessions recorded or not.
-    fn keys_of_a_dense_piece(
-        cx: &mut TestAppContext,
-        recorded: bool,
-    ) -> (Table<'_>, Vec<Duration>) {
+    /// Another window has its turn at the sessions for as long as keys are struck: were one to wait for
+    /// the disk, it would until that turn is given up, which is only when no key comes for a minute.
+    /// No time is compared: a slow machine only makes the test longer.
+    #[gpui_kit::test]
+    fn no_key_of_a_dense_piece_waits_for_a_disk_that_hangs(cx: &mut TestAppContext) {
+        let (_folder, turn) = held();
         let mut table = Table::open_on(cx, &[], true, dense());
         table.click("rail-leave");
         let transport = table.transport();
         transport.update(table.cx, |t, cx| t.set_playing(Playing::Both, cx));
         table.cx.run_until_parked();
-        // As the recorded ones: the executor is the same for all.
         table.cx.executor().allow_parking();
-        if recorded {
-            table = table.recorded();
-        }
+        let (struck, keys) = std::sync::mpsc::channel();
+        let waited = std::thread::spawn(move || {
+            let end = loop {
+                if let Err(end) = keys.recv_timeout(Duration::from_secs(60)) {
+                    break end;
+                }
+            };
+            turn.unlock().unwrap();
+            end == std::sync::mpsc::RecvTimeoutError::Timeout
+        });
+        // As [`Table::recorded`], but whoever waits for the turn never gives up before it comes.
+        let store = table.sessions().waiting(Duration::from_secs(3_600));
+        table.screen.update(table.cx, |screen, cx| {
+            screen.sessions = Some(store);
+            screen.record("aa".into(), Vec::new(), cx);
+        });
         table.press("space");
         table.tick();
         let timeline = transport.read_with(table.cx, |t, _| t.player().timeline.clone());
@@ -7566,60 +7579,35 @@ mod tests {
                 let began = Instant::now();
                 table.strike(note.key);
                 took.push(began.elapsed());
+                struck.send(()).ok();
+            }
+            if at == 0 {
+                // What is played is written every two seconds: from here on, the recorder is stuck.
+                std::thread::sleep(Duration::from_secs(3));
             }
             if at % 16 == 0 {
                 table.tick();
             }
         }
-        (table, took)
-    }
-
-    /// [`keys_of_a_dense_piece`], recorded, on a disk that `hangs` or not: another window never gives
-    /// its turn, and nothing can be written before the end. All that was judged is recorded by then.
-    fn keys_recorded(cx: &mut TestAppContext, hangs: bool) -> Vec<Duration> {
-        let (_folder, turn) = held();
-        if !hangs {
-            turn.unlock().unwrap();
-        }
-        let (mut table, took) = keys_of_a_dense_piece(cx, true);
-        turn.unlock().unwrap();
-        let transport = table.transport();
+        let past = table.sessions().past(&table.id, None, |ms| ms).unwrap();
+        drop(struck);
+        assert!(!waited.join().unwrap(), "a key waited for the disk");
+        assert!(past.sessions.is_empty(), "the disk did not hang");
+        // All that was judged is recorded once it can be.
         let said = transport.read_with(table.cx, |t, _| t.judged().unwrap().1.len());
         let sessions = table.sessions_played();
         SESSIONS.set(None);
         let kept: usize = sessions.iter().map(|it| it.notes.len()).sum();
         assert_eq!(kept, said);
-        took
-    }
-
-    #[gpui_kit::test]
-    fn a_dense_piece_is_played_as_fast_while_it_is_recorded_on_a_disk_that_hangs(
-        first: &mut TestAppContext,
-        second: &mut TestAppContext,
-        third: &mut TestAppContext,
-        fourth: &mut TestAppContext,
-    ) {
-        // Neither has the best of the order: what the machine does meanwhile is for both.
-        let plain = keys_of_a_dense_piece(first, false).1;
-        let hung = keys_recorded(second, true);
-        let told = keys_recorded(third, false);
-        let again = keys_of_a_dense_piece(fourth, false).1;
-        // On average, the slowest in a hundred, and at worst.
-        let figures = |mut took: Vec<Duration>| {
-            took.sort_unstable();
-            let mean = took.iter().sum::<Duration>() / took.len() as u32;
-            (mean, took[took.len() * 99 / 100], took[took.len() - 1])
-        };
-        let [plain, hung, told, again] = [plain, hung, told, again].map(figures);
-        // Past the harness, which keeps what a test that passes prints.
-        let mut out = std::io::stderr();
+        // Only said, past the harness, which keeps what a test that passes prints.
+        took.sort_unstable();
+        let mean = took.iter().sum::<Duration>() / took.len() as u32;
+        let (slow, worst) = (took[took.len() * 99 / 100], took[took.len() - 1]);
         let line = format!(
-            "sessions: a key of a dense piece takes (mean, 99 %, worst) {plain:?}, then {again:?}; \
-             recorded {told:?}, on a disk that hangs {hung:?}\n"
+            "sessions: a key of a dense piece takes {mean:?}, on a disk that hangs \
+             (99 % within {slow:?}, at worst {worst:?})\n"
         );
-        std::io::Write::write_all(&mut out, line.as_bytes()).unwrap();
-        let (plain, told) = (plain.0 + again.0, told.0 + hung.0);
-        assert!(told < plain + Duration::from_millis(2), "{line}");
+        std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes()).unwrap();
     }
 
     /// A piece off its ladder, both hands the player's, whose best score at full speed was 10 when
