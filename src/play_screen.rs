@@ -7633,6 +7633,10 @@ mod tests {
         let mut hands = 0;
         for (at, chord) in timeline.notes().chunks(8).enumerate().take(5) {
             table.go_to(chord[0].on_ms);
+            if at == 0 {
+                chord.iter().for_each(|note| table.strike(note.key));
+                continue;
+            }
             // Until the hands are there, their poses worked out.
             table.settle();
             table.settle();
