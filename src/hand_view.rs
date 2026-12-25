@@ -23,11 +23,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::fingering::Fingering;
+use crate::fingering::{Fingering, TOGETHER_MS};
 use crate::hand::{Board, Frame, Moment, Pose, Poses, Press, Shown, Steady, between, still};
 use crate::keyboard::is_black;
 use crate::practice::{Playing, chords_of};
-use crate::timeline::{Hand, Timeline};
+use crate::timeline::{Hand, Note, Timeline};
 
 /// How long a hand takes to its next place where the music does not say when to be there.
 pub const SLIDE: Duration = Duration::from_millis(420);
@@ -231,6 +231,40 @@ pub fn gone_round(ms: f64, stretches: &Stretches) -> f64 {
     ended.map_or(ms, |at| stretches[(at + 1) % stretches.len()].0)
 }
 
+/// The notes `own` a hand has in a chord, by time, in as few moments as it can strike them: those
+/// `fingering.rs` has it strike together, joined while no finger goes to another key, nor a key to another
+/// finger. What it has no finger for is apart, and takes no light away.
+fn in_turn(
+    notes: &[Note],
+    finger: impl Fn(usize) -> Option<u8>,
+    own: impl Iterator<Item = usize>,
+) -> Vec<Vec<usize>> {
+    let mut moments: Vec<Vec<usize>> = Vec::new();
+    for index in own {
+        match moments.last_mut() {
+            Some(moment) if notes[index].on_ms - notes[moment[0]].on_ms <= TOGETHER_MS => {
+                moment.push(index);
+            }
+            _ => moments.push(vec![index]),
+        }
+    }
+    let joins = |turn: &[usize], then: &[usize]| {
+        let agree = |a: usize, b: usize| {
+            let same_key = notes[a].key == notes[b].key;
+            finger(a).is_some() && finger(b).is_some() && (finger(a) == finger(b)) == same_key
+        };
+        then.iter().all(|&b| turn.iter().all(|&a| agree(a, b)))
+    };
+    let mut turns: Vec<Vec<usize>> = Vec::new();
+    for moment in moments {
+        match turns.last_mut() {
+            Some(turn) if joins(&turn[..], &moment) => turn.extend(moment),
+            _ => turns.push(moment),
+        }
+    }
+    turns
+}
+
 impl Side {
     /// `chords` are those of what is played: its own notes are taken in each.
     fn of(timeline: &Timeline, fingering: &Fingering, hand: Hand, chords: &[Vec<usize>]) -> Self {
@@ -239,13 +273,16 @@ impl Side {
         // The notes that may still be held, with their finger.
         let mut held: Vec<(f64, u8, u8)> = Vec::new();
         let mut steps = Vec::with_capacity(chords.len());
-        for chord in chords {
+        let finger = |index: usize| fingering.finger(index).map(|finger| finger.number());
+        let turns = chords.iter().flat_map(|chord| {
             let own = chord.iter().copied();
-            let group: Vec<usize> = own.filter(|&index| notes[index].hand == hand).collect();
-            let Some(&first) = group.first() else {
-                continue;
-            };
-            let (on_ms, due_ms) = (notes[first].on_ms, notes[chord[0]].on_ms);
+            let own = own.filter(|&index| notes[index].hand == hand);
+            let turns = in_turn(notes, finger, own).into_iter().enumerate();
+            // The first is lit as the chord starts, the others on their own.
+            turns.map(move |(turn, group)| (if turn == 0 { chord[0] } else { group[0] }, group))
+        });
+        for (due, group) in turns {
+            let (on_ms, due_ms) = (notes[group[0]].on_ms, notes[due].on_ms);
             held.retain(|&(off_ms, ..)| off_ms > on_ms + OVERLAP_MS);
             let last = group.last().copied().unwrap_or_default();
             let after = fingering.places(hand).partition_point(|it| it.from <= last);
@@ -1131,7 +1168,6 @@ mod tests {
     use crate::keyboard::Keyboard;
     use crate::piece_file::{Kind, read_untrusted};
     use crate::practice::{Choice, Chords};
-    use crate::timeline::Note;
 
     const BEAT: f64 = 500.;
 
@@ -1654,9 +1690,78 @@ mod tests {
         assert_eq!(came.map(|by| (by.higher, by.key)), Some((true, 72)));
     }
 
-    /// How `hand` was lit before its chords were those of the wait: its own notes 15 ms apart, as the
-    /// other hand's from 15 ms before, whatever is played.
-    fn as_before(timeline: &Timeline, fingering: &Fingering, hand: Hand) -> Lights {
+    #[test]
+    fn a_finger_with_two_keys_in_a_chord_plays_them_in_turn() {
+        let right = |starts: &[(u8, f64)]| {
+            let starts = starts.iter().map(|&(key, on_ms)| (Hand::Right, key, on_ms));
+            notes(BEAT, &starts.collect::<Vec<_>>())
+        };
+        let turns = |starts: &[(u8, f64)], fingers: &[Option<u8>]| {
+            let piece = right(starts);
+            in_turn(piece.notes(), |index| fingers[index], 0..starts.len())
+        };
+        // The last two are near enough to be struck at once.
+        let chord = [(60, 0.), (62, 16.), (64, 29.)];
+        let one = [Some(1), Some(2), Some(3)];
+        assert_eq!(turns(&chord, &one), [[0, 1, 2]], "a finger each");
+        let second = [Some(2), Some(2), Some(3)];
+        assert_eq!(turns(&chord, &second), [vec![0], vec![1, 2]]);
+        let third = [Some(1), Some(2), Some(1)];
+        assert_eq!(turns(&chord, &third), [vec![0], vec![1, 2]]);
+        let none = [Some(1), None, Some(3)];
+        let apart = "what has no finger takes no light away";
+        assert_eq!(turns(&chord, &none), [vec![0], vec![1, 2]], "{apart}");
+        // The thumb on two keys, struck together.
+        let thumb = [(60, 0.), (62, 10.)];
+        assert_eq!(turns(&thumb, &[Some(1); 2]), [[0, 1]]);
+        let again = [(60, 0.), (60, 29.)];
+        assert_eq!(turns(&again, &[Some(1); 2]), [[0, 1]], "the same key");
+        assert_eq!(turns(&again, &[Some(1), Some(2)]), [[0], [1]]);
+    }
+
+    #[test]
+    fn a_note_before_a_chord_no_hand_can_play_keeps_its_light() {
+        let mut starts = vec![(Hand::Right, 72, BEAT)];
+        for key in [60, 62, 64, 65, 67, 69] {
+            starts.push((Hand::Right, key, BEAT + 29.));
+        }
+        let piece = notes(BEAT, &starts);
+        let mut hands = hands_of(&piece);
+        let lit = all_lit(&mut hands, &piece, &waiting(BEAT, BEAT));
+        assert_eq!(lit, [72]);
+    }
+
+    /// From when and until when each note's finger is lit, and the finger; none where no hand is.
+    type Lights = Vec<Option<(f64, f64, u8)>>;
+
+    fn lights(side: &Side, notes: &[Note], fingering: &Fingering, hand: Hand) -> Lights {
+        let light = |(index, note): (usize, &Note)| {
+            let steps = &side.steps;
+            let after = steps.partition_point(|step| step.on_ms <= note.on_ms);
+            let step = &steps[after.checked_sub(1).filter(|_| note.hand == hand)?];
+            let finger = fingering.finger(index)?.number();
+            step.struck().find(|&it| it == (finger, note.key))?;
+            let until_ms = side.reached(step.due_ms, None, &[]).until_ms;
+            Some((step.due_ms, until_ms[usize::from(finger) - 1], finger))
+        };
+        notes.iter().enumerate().map(light).collect()
+    }
+
+    /// The moments of a hand where a finger has two keys.
+    fn two_keys(side: &Side) -> usize {
+        let two = |step: &&Step| {
+            let struck: Vec<(u8, u8)> = step.struck().collect();
+            let mut pairs = struck
+                .iter()
+                .flat_map(|a| struck.iter().map(move |b| (a, b)));
+            pairs.any(|(a, b)| a.0 == b.0 && a.1 != b.1)
+        };
+        side.steps.iter().filter(two).count()
+    }
+
+    /// How `hand` was lit before its chords were those of the wait, whatever is played: its own notes
+    /// 15 ms apart together, from the other hand's when it strikes no more than that before.
+    fn as_before(timeline: &Timeline, fingering: &Fingering, hand: Hand) -> (Lights, usize) {
         let notes = timeline.notes();
         let chords = |hand: Hand| {
             let mut chords: Vec<Vec<usize>> = Vec::new();
@@ -1673,34 +1778,14 @@ mod tests {
             Hand::Left => chords(Hand::Right),
         };
         let other: Vec<f64> = other.iter().map(|chord| notes[chord[0]].on_ms).collect();
-        let own = chords(hand);
-        let mut side = Side::of(timeline, fingering, hand, &own);
-        for step in &mut side.steps {
-            let near = other.partition_point(|on_ms| *on_ms < step.on_ms - 15.);
+        let side = Side::of(timeline, fingering, hand, &chords(hand));
+        let mut lights = lights(&side, notes, fingering, hand);
+        for (from_ms, ..) in lights.iter_mut().flatten() {
+            let near = other.partition_point(|on_ms| *on_ms < *from_ms - 15.);
             let near = other.get(near).copied().unwrap_or(f64::INFINITY);
-            step.due_ms = step.on_ms.min(near);
+            *from_ms = from_ms.min(near);
         }
-        lights(&side, notes, hand, &own)
-    }
-
-    /// From when and until when each note's finger is lit, and the finger; none where no hand is.
-    type Lights = Vec<Option<(f64, f64, u8)>>;
-
-    fn lights(side: &Side, notes: &[Note], hand: Hand, chords: &[Vec<usize>]) -> Lights {
-        let mut lights = vec![None; notes.len()];
-        let own = |chord: &Vec<usize>| -> Vec<usize> {
-            let chord = chord.iter().copied();
-            chord.filter(|&index| notes[index].hand == hand).collect()
-        };
-        let groups = chords.iter().map(own).filter(|group| !group.is_empty());
-        for (step, group) in side.steps.iter().zip(groups) {
-            let until_ms = side.reached(step.due_ms, None, &[]).until_ms;
-            for ((finger, _), index) in step.struck().zip(group) {
-                let until = until_ms[usize::from(finger) - 1];
-                lights[index] = Some((step.due_ms, until, finger));
-            }
-        }
-        lights
+        (lights, two_keys(&side))
     }
 
     #[test]
@@ -1728,17 +1813,20 @@ mod tests {
                     .with_fingers(&engraved.fingers);
             let notes = timeline.notes();
             let plan = Plan::of(&timeline);
-            // Notes lit otherwise, those before them out sooner, those lit no more, and the moments where
-            // a finger has two keys.
-            let (mut otherwise, mut sooner, mut lost, mut twice) = (0, 0, 0, 0);
+            // Notes lit otherwise, those before them out sooner, those of a hand alone lit on their own.
+            let (mut otherwise, mut sooner, mut alone) = (0, 0, 0);
             // The bars of the notes held together that the wait takes in several chords.
             let mut cut = Vec::new();
             for part in Part::ALL {
                 let hand = part.hand;
                 let chords = chords_of(&timeline, |of| part.both || of == hand);
                 let side = plan.side(part);
-                let was = as_before(&timeline, &plan.fingering, hand);
-                let now = lights(side, notes, hand, &chords);
+                let (was, two_before) = as_before(&timeline, &plan.fingering, hand);
+                let now = lights(side, notes, &plan.fingering, hand);
+                let two = two_keys(side);
+                if two > two_before {
+                    wrong.push(format!("{name}, {part:?}: two keys a finger {two} times"));
+                }
                 let starts = |chord: &[usize]| {
                     let last = chord[chord.len() - 1];
                     (notes[chord[0]].on_ms, notes[last].on_ms)
@@ -1754,20 +1842,32 @@ mod tests {
                     let before_spread = next.is_some_and(|next| spread(next));
                     for &index in chord.iter().filter(|&&index| notes[index].hand == hand) {
                         let near = |a: f64, b: f64| (a - b).abs() <= SLACK_MS;
-                        let (same_start, same_end) = match (was[index], now[index]) {
-                            (Some(was), Some(now)) => {
-                                (near(was.0, now.0) && was.2 == now.2, near(was.1, now.1))
+                        let (key, on_ms) = (notes[index].key, notes[index].on_ms);
+                        let fine = match (was[index], now[index]) {
+                            (None, None) => true,
+                            (Some(was), Some(now)) if was.2 == now.2 && near(was.1, now.1) => {
+                                // A hand alone was lit with a note of the other just before its own,
+                                // which nothing asks.
+                                let by = now.0 - was.0;
+                                let own = !part.both && near(now.0, on_ms) && by > SLACK_MS;
+                                let own = own && by <= 15. + SLACK_MS;
+                                alone += usize::from(own);
+                                let same = near(was.0, now.0) || own;
+                                otherwise += usize::from(!same);
+                                same || spread(chord)
                             }
-                            (was, now) => (was.is_none() && now.is_none(), true),
+                            // It goes out sooner only where its finger, or its key, plays in the next
+                            // chord.
+                            (Some(was), Some(now)) if was.2 == now.2 && near(was.0, now.0) => {
+                                sooner += 1;
+                                spread(chord) || before_spread
+                            }
+                            (_, now) => {
+                                otherwise += 1;
+                                now.is_some() && spread(chord)
+                            }
                         };
-                        otherwise += usize::from(!same_start);
-                        sooner += usize::from(same_start && !same_end);
-                        lost += usize::from(was[index].is_some() && now[index].is_none());
-                        let same = same_start && same_end;
-                        // It goes out sooner only where its finger, or its key, plays in the next chord.
-                        let may = spread(chord) || (same_start && before_spread);
-                        if !same && !may {
-                            let (key, on_ms) = (notes[index].key, notes[index].on_ms);
+                        if !fine {
                             wrong.push(format!("{name}, {part:?}: {key} at {on_ms}"));
                         }
                     }
@@ -1779,18 +1879,17 @@ mod tests {
                         }
                     }
                 }
-                for step in &side.steps {
-                    let mut fingers: Vec<u8> = step.struck().map(|(finger, _)| finger).collect();
-                    let count = fingers.len();
-                    fingers.sort_unstable();
-                    fingers.dedup();
-                    twice += usize::from(fingers.len() < count);
-                }
             }
             if otherwise + sooner > 0 {
                 pieces += 1;
-                let said = format!("otherwise {otherwise}, before them {sooner}, no more {lost}");
-                writeln!(out, "{name}: lit {said}, two keys a finger {twice}").unwrap();
+                writeln!(
+                    out,
+                    "{name}: lit otherwise {otherwise}, before them {sooner}"
+                )
+                .unwrap();
+            }
+            if alone > 0 {
+                writeln!(out, "{name}: a hand alone, lit on its own {alone}").unwrap();
             }
             if !cut.is_empty() {
                 cut.sort_unstable();

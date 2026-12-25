@@ -261,7 +261,7 @@ and its limits were approved on a mockup. What the play screen does with it is `
 - **Before playing**, the hand lies where the piece, or the bars repeated, start, with the names of its
   fingers, and the sentence says where to put it. While the music waits, it is on the keys asked.
 - **A finger is lit as its note, or the first of its chord, reaches the keyboard**, never before, and as
-  long as the music waits for it.
+  long as the music waits for it. A finger with two keys in a chord plays them in turn.
   A key struck early sends the hand on, not the colour: the finger before keeps it until its note ends or
   the next is due. A finger that plays twice in a row, or a key played twice, goes out in between, 120 ms
   of the piece, or half the time between two faster notes. Before playing, the first note's finger is lit.
