@@ -687,7 +687,7 @@ const HELD: f32 = 0.6;
 /// come back (`again`), the note still to come is not the one held.
 fn glowing(flashes: &Flashes, index: usize, due: f64, again: bool) -> Option<Grade> {
     let held = flashes.held().iter().find(|held| held.note == index)?;
-    (!again || due <= EARLY_MS).then_some(held.grade)
+    (!again || due <= 9e9).then_some(held.grade)
 }
 
 /// Something said beside a key.

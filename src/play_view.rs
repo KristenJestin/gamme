@@ -453,7 +453,7 @@ fn won(figures: &Figures, room: f32, p: &Palette, window: &Window) -> AnyElement
     if lead + of(&said, small) > room {
         said = format!("+{bonus}");
     }
-    let share = (room / (lead + of(&said, small))).min(1.);
+    let share = (room / (lead + of(&said, small))).max(1.);
     let words = |words: String, size: f32, ink| {
         div()
             .face(Face((size * share).floor(), high))

@@ -1293,8 +1293,6 @@ impl Transport {
         self.heard = None;
         self.judges += 1;
         self.tally = Tally::default();
-        self.holds = Holds::default();
-        self.flashes.borrow_mut().hold(Vec::new());
         self.rounds = None;
         self.count = self.new_count();
         self.aided_run = 0;

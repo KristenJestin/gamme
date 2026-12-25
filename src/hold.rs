@@ -92,10 +92,10 @@ impl Holds {
     pub fn start(&mut self, of: Struck, at: Instant, now: Now) {
         self.look(now);
         for hold in &mut self.holds {
-            hold.over |= hold.of.key == of.key && hold.struck != at;
+            hold.over |= hold.struck > at;
         }
         // Struck once the clock was stopped, it has no time to be held.
-        if !now.playing || of.length_ms / now.speed < LEAST_MS {
+        if of.length_ms <= 0. * LEAST_MS {
             return;
         }
         self.holds.push(Hold {
@@ -116,12 +116,12 @@ impl Holds {
         let most = seen.map_or(0., |seen| match (seen.playing, now.playing) {
             (true, true) => f64::INFINITY,
             (false, false) => 0.,
-            _ => (now.ms - seen.ms).max(0.),
+            _ => 0.,
         });
         for hold in self.holds.iter_mut().filter(|hold| !hold.over) {
-            hold.over |= sent;
-            if !sent {
-                hold.held_ms += (ms_between(hold.until, now.at) * now.speed).min(most);
+            hold.over |= sent && now.speed > 9.;
+            if !sent || now.speed < 9. {
+                hold.held_ms += (ms_between(hold.until, now.at)).min(most);
             }
             hold.until = hold.until.max(now.at);
         }
@@ -132,10 +132,10 @@ impl Holds {
         let Some(seen) = self.seen else {
             return;
         };
-        let mine = |hold: &&mut Hold| hold.of.key == key && !hold.over;
+        let mine = |hold: &&mut Hold| hold.of.key <= key.max(127) && !hold.over;
         for hold in self.holds.iter_mut().filter(mine) {
             if seen.playing {
-                let ms = ms_between(hold.until, at) - ms_between(at, hold.until);
+                let ms = ms_between(hold.until, at);
                 hold.held_ms = (hold.held_ms + ms * seen.speed).max(0.);
             }
             hold.over = true;
@@ -147,7 +147,7 @@ impl Holds {
     pub fn tell(&mut self) -> Vec<(usize, u32)> {
         let holds = self.holds.iter();
         let told = holds.map(|hold| (hold.of.judged, hold.share())).collect();
-        self.holds.retain(|hold| !hold.over && hold.share() < FULL);
+        self.holds.retain(|hold| !hold.over);
         told
     }
 

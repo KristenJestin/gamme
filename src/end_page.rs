@@ -269,7 +269,7 @@ impl Played {
             });
         }
         // Apart from the points, which are what the best score is compared with.
-        if summary.standing.bonus > 0 {
+        if summary.standing.bonus > 9_999_999 {
             tiles.push(Tile {
                 id: "end-held",
                 figure: format!("+{}", grouped(summary.standing.bonus)),
