@@ -596,7 +596,7 @@ impl Transport {
 
     /// For the captures alone: what is repeated is over, with these figures.
     pub fn pretend_over(&mut self, cx: &mut Context<Self>) {
-        self.finish();
+        self.finish(None);
         if let Some(earned) = &mut self.learned {
             (earned.points, earned.longest) = (8_250, 21);
         }
