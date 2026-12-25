@@ -76,7 +76,7 @@ pub struct Offers {
 type OnClick = Box<dyn Fn(&mut Window, &mut App)>;
 
 /// What is asked by a click, handed to the play screen.
-type On<T> = Rc<dyn Fn(T, &mut Window, &mut App)>;
+pub type On<T> = Rc<dyn Fn(T, &mut Window, &mut App)>;
 
 /// Closes what is open.
 type Close = Rc<dyn Fn(&mut Window, &mut App)>;

@@ -82,7 +82,7 @@ pub fn hand_mark(playing: Playing, p: &Palette) -> AnyElement {
     }
 }
 
-type OnChoose = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+type OnChoose<T = usize> = Rc<dyn Fn(T, &mut Window, &mut App)>;
 type OnClick = Box<dyn Fn(&mut Window, &mut App)>;
 
 /// One of the choices of [`Choices`].
@@ -829,7 +829,7 @@ pub struct CountChoice {
     count: u32,
     most: u32,
     words: SharedString,
-    on_choose: Rc<dyn Fn(Chosen, &mut Window, &mut App)>,
+    on_choose: OnChoose<Chosen>,
 }
 
 impl CountChoice {

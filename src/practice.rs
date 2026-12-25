@@ -630,7 +630,8 @@ impl Practice {
         self.ends_changed(player);
     }
 
-    /// Once both ends are chosen the passage is repeated, for as many rounds as what was before.
+    /// Once both ends are chosen the passage is repeated: for as many rounds as the one it takes the place
+    /// of, else with no end.
     fn ends_changed(&mut self, player: &Player) {
         self.rework = None;
         let goal = self.repeat.take().map_or(Goal::default(), |it| it.goal);

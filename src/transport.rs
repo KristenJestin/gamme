@@ -138,6 +138,9 @@ pub struct Transport {
     /// What the exercise or the repeat under way earned, once it is over: paused, until the player says
     /// what comes next.
     learned: Option<Counted>,
+    /// When the last round asked for was stopped, a little before its end: its last notes can still be
+    /// struck.
+    stopped: Option<Instant>,
     /// The hands the piece was heard with, to its end, with no keyboard: said until it plays again.
     heard: Option<Playing>,
     /// The step the ladder plays, or played last, as it is recorded.
@@ -269,6 +272,7 @@ impl Transport {
             rounds: None,
             count: Count::default(),
             learned: None,
+            stopped: None,
             heard: None,
             step: None,
             passages: Watch::default(),
@@ -469,7 +473,12 @@ impl Transport {
         let near = clock.playing()
             && at + 1 == spans.len()
             && self.count.is_last(goal)
+            // A chord waited for near the end is struck first.
+            && clock
+                .owed_at(clock.now())
+                .is_none_or(|owed| owed.pass != placed.seeks)
             && placed.ms + PART_END_MS * clock.speed().factor() >= self.end_of(spans[at].1);
+        let now = clock.now();
         if near {
             self.count.end();
         }
@@ -477,6 +486,7 @@ impl Transport {
         let over = near || matches!(goal, Goal::Rounds(count) if self.count.over() >= count);
         if over {
             self.finish();
+            self.stopped = near.then_some(now);
         }
         round || over
     }
@@ -504,6 +514,7 @@ impl Transport {
     /// The exercise or the repeat is over: paused.
     fn finish(&mut self) {
         self.learned = Some(self.earned());
+        self.stopped = None;
         self.resting = true;
         self.player.pause();
     }
@@ -520,7 +531,7 @@ impl Transport {
     pub fn edit(&mut self, repeat: Option<Repeat>, from: Option<usize>, cx: &mut Context<Self>) {
         self.take_over(cx);
         let goes_round = !self.practice.spans().is_empty() && self.learned.is_none();
-        let here = self.player.clock.measure(&self.player.timeline);
+        let here = self.bar_played();
         let passages = repeat.as_ref().map_or(&[][..], |it| it.passages.as_slice());
         let next = passages
             .iter()
@@ -528,7 +539,7 @@ impl Transport {
         let next = next.or(passages.first()).copied();
         let to = match (from, next) {
             (Some(from), _) => Some(from),
-            (None, Some((first, _))) if goes_round && first <= here => None,
+            (None, Some(it)) if goes_round && holds(it, here) => None,
             (None, next) => Some(next.map_or(0, |(first, _)| first)),
         };
         // A note still to be struck as the bars change stays so.
@@ -542,13 +553,27 @@ impl Transport {
             // The bars first, then the place: what is heard in between, less than a buffer, is of where
             // the piece stood, never of a mix of the two lists (`clock.rs`).
             practice.set_repeat(repeat, player);
-            if let Some(to) = to {
+            // The clock may have come round as the bars were looked at.
+            let left = || {
+                !practice
+                    .spans()
+                    .as_slice()
+                    .iter()
+                    .any(|&it| holds(it, bar_of(player)))
+            };
+            if let Some(to) = to.or_else(|| next.filter(|_| left()).map(|(first, _)| first)) {
                 player.seek_measure(to);
             }
         });
         self.learned = None;
         self.count_again();
         cx.notify();
+    }
+
+    /// The bar the clock plays, by the position it published: read ahead of it, the end of a passage is the
+    /// bar after it already.
+    fn bar_played(&self) -> usize {
+        bar_of(&self.player)
     }
 
     /// The same bars, until `goal`: the count starts again.
@@ -1036,8 +1061,16 @@ impl Transport {
         };
         let changing = self.passages.moving(played.at, latency_ms, clock);
         let judge = self.judge.as_mut();
-        let said = judge.and_then(|judge| judge.key(played, &self.player.clock, changing));
+        let clock = &self.player.clock;
+        let stopped = self.stopped.filter(|_| self.learned.is_some());
+        let said = judge.and_then(|judge| match stopped {
+            Some(stopped) => judge.key_after(played, clock, stopped),
+            None => judge.key(played, clock, changing),
+        });
         let judged = self.catch_up(Some(played));
+        if stopped.is_some() && judged {
+            self.learned = Some(self.earned());
+        }
         self.count_rounds();
         if said.is_none() {
             self.tell_unjudged(played);
@@ -1368,6 +1401,17 @@ impl Transport {
             self.look_at_the_passage();
         }
     }
+}
+
+/// The bar the clock of `player` plays ([`Transport::bar_played`]).
+fn bar_of(player: &Player) -> usize {
+    let placed = player.clock.placed_at(player.clock.now());
+    player.timeline.measure_at(placed.published_ms)
+}
+
+/// Whether a passage has the bar `at`.
+fn holds((first, last): (usize, usize), at: usize) -> bool {
+    (first..=last).contains(&at)
 }
 
 /// What the game counts of what is played, for the screen to show.

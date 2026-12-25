@@ -575,21 +575,31 @@ impl Judge {
         }
     }
 
+    /// The pass under way is the last one: nothing after it is owed.
+    fn owe_no_more(&mut self) {
+        let pass = self.pass;
+        self.owed.retain(|owed| owed.pass <= pass);
+        self.next.index = self.expected.len();
+        self.next.span = None;
+    }
+
     /// The notes held open are owed again, in the pass before the edit. The piece stands in the measure that
-    /// starts at `start`, `sent` there or going on: then those ahead of `from` are owed anew already.
+    /// starts at `start`, `sent` there or going on. Those still to come, of a bar kept, are owed anew by the
+    /// pass that starts, from `from`: never twice.
     fn owe_the_held(&mut self, sent: bool, start: f64, from: f64) {
         let Held { owed, ms } = std::mem::take(&mut self.held);
         for mut owed in owed {
-            if !sent && owed.due >= from {
+            let on = self.expected[owed.index].on_ms;
+            let within = |&(start, end): &(f64, f64)| (start..end).contains(&on);
+            let kept = self.looped.iter().any(within);
+            if kept && owed.due >= if sent { ms } else { from } {
                 continue;
             }
-            let on = self.expected[owed.index].on_ms;
-            let kept = |&(start, end): &(f64, f64)| (start..end).contains(&on);
-            owed.forgiven = !self.looped.iter().any(kept);
+            owed.forgiven = !kept;
             if sent {
                 owed.due += start - ms;
             }
-            owed.pass = self.pass.saturating_sub(1);
+            owed.pass = owed.pass.min(self.pass.saturating_sub(1));
             self.owed.push_back(owed);
         }
     }
@@ -1154,6 +1164,25 @@ impl Live {
         });
     }
 
+    /// A key struck after the last round was stopped at `stopped`, a little before its end: for a note still
+    /// open then, timed as if the piece had gone on; any other is for nothing.
+    pub fn key_after(
+        &mut self,
+        played: Played,
+        clock: &Clock,
+        stopped: Instant,
+    ) -> Option<Judgement> {
+        if played.velocity == 0 {
+            return None;
+        }
+        self.judge.owe_no_more();
+        let mut moment = Self::moment(clock, played.at.min(stopped));
+        let after = played.at.saturating_duration_since(stopped);
+        moment.ms += after.as_secs_f64() * 1e3 * moment.speed;
+        moment.playing = true;
+        self.judge.strike_as(played.key, moment, true)
+    }
+
     /// A key from MIDI in: its judgement when it is struck while the piece plays; `changing` whether one
     /// passage was changing into the next.
     pub fn key(&mut self, played: Played, clock: &Clock, changing: bool) -> Option<Judgement> {
@@ -1643,6 +1672,42 @@ mod tests {
             assert_eq!(judge.run().count(Grade::Missed), 0, "struck: {struck}");
             assert_eq!(judge.run().judgements().len(), 2 + usize::from(struck));
         }
+    }
+
+    #[test]
+    fn the_first_note_of_the_passage_sent_to_is_owed_once() {
+        // Measure 1 taken out right before its end, the first note of measure 4 owed ahead already.
+        let mut judge = judge_of(&[(60, 2_100.), (72, 8_000.)], 0.);
+        let spans = |judge: &Judge, of: &[usize]| -> Vec<(f64, f64)> {
+            of.iter().filter_map(|&at| judge.loop_ms(at, at)).collect()
+        };
+        judge.set_loop(spans(&judge, &[1, 4, 6]));
+        judge.at(at(2_000.));
+        hit(&mut judge, 60, at(2_100.));
+        judge.at(at(3_950.));
+        judge.hold_open(&at(3_950.));
+        judge.set_loop(spans(&judge, &[4, 6]));
+        judge.at(pass(2, 8_000.));
+        assert_eq!(hit(&mut judge, 72, pass(2, 8_000.)).grade, Grade::Perfect);
+        judge.at(pass(2, 9_000.));
+        assert_eq!(judge.run().count(Grade::Missed), 0);
+    }
+
+    #[test]
+    fn a_key_struck_early_for_a_passage_just_taken_out_is_not_wrong() {
+        let mut judge = judge_of(&[(60, 2_100.), (72, 8_000.)], 0.);
+        let spans = |judge: &Judge, of: &[usize]| -> Vec<(f64, f64)> {
+            of.iter().filter_map(|&at| judge.loop_ms(at, at)).collect()
+        };
+        judge.set_loop(spans(&judge, &[1, 4, 6]));
+        judge.at(at(2_000.));
+        hit(&mut judge, 60, at(2_100.));
+        judge.at(at(3_950.));
+        judge.hold_open(&at(3_950.));
+        judge.set_loop(spans(&judge, &[1, 6]));
+        judge.at(at(3_955.));
+        let early = hit(&mut judge, 72, at(3_960.));
+        assert_eq!((early.grade, early.note), (Grade::Perfect, Some(1)));
     }
 
     #[test]

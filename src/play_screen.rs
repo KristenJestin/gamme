@@ -4351,7 +4351,7 @@ impl PlayScreen {
     }
 
     /// What the buttons of a pause call.
-    fn on_a_pause(&self, cx: &Context<Self>) -> Rc<dyn Fn(OnPassed, &mut Window, &mut App)> {
+    fn on_a_pause(&self, cx: &Context<Self>) -> play_panels::On<OnPassed> {
         let this = cx.entity().downgrade();
         Rc::new(move |what, _, cx| {
             this.update(cx, |this, cx| this.on_passed(what, cx)).ok();
@@ -4857,8 +4857,8 @@ mod tests {
     };
 
     use super::{
-        Anew, Back, ClockHead, HANDS_UNFIT as UNFIT, Kept, Loaded, MakePlayer, Open, Opening,
-        PlayScreen, State, Strayed, Unsaved, View, kept_progress,
+        Anew, Back, ClockHead, HANDS_UNFIT as UNFIT, Kept, Loaded, MESSAGE_SHOWN, MakePlayer, Open,
+        Opening, PlayScreen, State, Strayed, Unsaved, View, kept_progress,
     };
     use crate::aid;
     use crate::clock::{Clock, Wait};
@@ -4883,6 +4883,7 @@ mod tests {
     use crate::practice::{Choice, Playing};
     use crate::progress::{Best, Run, Store};
     use crate::rail::Rail;
+    use crate::repeat::{FULL, Goal, MOST_PASSAGES, Passages, Repeat};
     use crate::repositories::Needs;
     use crate::score::Score;
     use crate::score_view::{LitInk, Playhead as _, ScoreView};
@@ -11300,7 +11301,7 @@ mod tests {
         table.clock().looped().as_slice().to_vec()
     }
 
-    fn named(id: String) -> ElementId {
+    fn element(id: String) -> ElementId {
         ElementId::Name(id.into())
     }
 
@@ -11312,7 +11313,7 @@ mod tests {
         table.click("repeat-choose");
         assert!(table.has("play-bars"));
         for bar in HARD {
-            table.click(named(format!("bar-{bar}")));
+            table.click(element(format!("bar-{bar}")));
         }
         table.click("bars-done");
         assert_eq!(passages_of(&mut table), HARD.map(|bar| (bar, bar)));
@@ -11335,10 +11336,272 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_passage_played_taken_out_the_next_one_is_played_or_the_first_after_the_last(
+        cx: &mut TestAppContext,
+    ) {
+        let mut table = repeating(cx);
+        table.press("space");
+        // In bar 5, then in the last of what is left.
+        for (from, out, to) in [(4, "passage-1-out", 7), (7, "passage-1-out", 1)] {
+            table.clock().seek_ms(from as f64 * MEASURE + 700.);
+            table.tick();
+            table.click(out);
+            assert_eq!(table.clock().position_ms(), to as f64 * MEASURE, "{out}");
+            assert!(table.playing());
+        }
+        assert_eq!(passages_of(&mut table), [(1, 1)]);
+    }
+
+    /// These bars repeated, each alone.
+    fn repeat_of(bars: &[usize]) -> Option<Repeat> {
+        Some(Repeat {
+            passages: Passages::of(bars.iter().map(|&bar| (bar, bar))),
+            goal: Goal::NoEnd,
+        })
+    }
+
+    #[gpui_kit::test]
+    fn every_control_of_the_repeat_is_reached_and_clicked_at_every_size(cx: &mut TestAppContext) {
+        let mut table = Table::open_fixture(cx, "exercise-in-c.musicxml", &[]);
+        table.click("rail-leave");
+        let click = |table: &mut Table<'_>, id: &'static str| {
+            table.in_reach(id, None);
+            table.click(id);
+        };
+        for (width, height) in SIZES {
+            table.resize(width, height);
+            click(&mut table, "repeat-choose");
+            for id in ["bar-0", "bar-3", "bars-done"] {
+                click(&mut table, id);
+            }
+            assert_eq!(passages_of(&mut table), [(0, 0), (3, 3)], "{width}");
+            for (id, left) in [
+                ("repeat-add", [(0, 0), (3, 3)]),
+                ("bars-done", [(0, 0), (3, 3)]),
+                ("passage-0", [(0, 0), (3, 3)]),
+                ("passage-to-more", [(0, 1), (3, 3)]),
+                ("passage-from-more", [(1, 1), (3, 3)]),
+                ("passage-from-less", [(0, 1), (3, 3)]),
+                ("passage-to-less", [(0, 0), (3, 3)]),
+                ("passage-done", [(0, 0), (3, 3)]),
+            ] {
+                click(&mut table, id);
+                assert_eq!(passages_of(&mut table), left, "{id} at {width}x{height}");
+            }
+            click(&mut table, "passage-1");
+            click(&mut table, "passage-take-out");
+            assert_eq!(passages_of(&mut table), [(0, 0)]);
+            click(&mut table, "play-message-action");
+            click(&mut table, "passage-0-out");
+            assert_eq!(passages_of(&mut table), [(3, 3)]);
+            click(&mut table, "play-message-action");
+            click(&mut table, "repeat-rounds");
+            for (id, means) in [
+                ("rounds-before", "3 times in a row"),
+                ("rounds-count", "after"),
+                ("rounds-more", "after"),
+                ("rounds-less", "after"),
+                ("rounds-after", "until you stop it"),
+            ] {
+                click(&mut table, id);
+                let said = table.label("rounds-means");
+                assert!(said.contains(means), "{id} at {width}x{height}: {said}");
+            }
+            click(&mut table, "rounds-done");
+            click(&mut table, "play-stop-repeating");
+            assert!(passages_of(&mut table).is_empty());
+            click(&mut table, "play-message-action");
+            click(&mut table, "play-stop-repeating");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_plus_of_the_rounds_stays_under_the_pointer(cx: &mut TestAppContext) {
+        let mut table = repeating(cx);
+        table.click("repeat-rounds");
+        table.click("rounds-count");
+        let before = ["rounds-less", "rounds-more"].map(|id| table.bounds(id));
+        for count in 4..=20 {
+            table.click("rounds-more");
+            let said = table.label("rounds-means");
+            assert!(said.contains(&format!("after {count} rounds")), "{said}");
+            let now = ["rounds-less", "rounds-more"].map(|id| table.bounds(id));
+            assert_eq!(now, before, "{count}");
+        }
+        // Twenty is the most: it is off.
+        table.click("rounds-more");
+        assert!(table.label("rounds-means").contains("after 20 rounds"));
+    }
+
+    #[gpui_kit::test]
+    fn the_notes_and_the_keyboard_stay_where_they_are_as_the_repeat_changes(
+        cx: &mut TestAppContext,
+    ) {
+        let mut table = Table::open_fixture(cx, "exercise-in-c.musicxml", &[]);
+        table.click("rail-leave");
+        let transport = table.transport();
+        for (width, height) in SIZES {
+            table.resize(width, height);
+            transport.update(table.cx, |t, cx| t.edit(repeat_of(&[0]), None, cx));
+            table.settle();
+            let before = table.bounds("play-notes");
+            let some: Vec<usize> = (0..12).map(|at| 2 * at).collect();
+            for (what, bars) in [("three", &some[..3]), ("many", &some[..]), ("none", &[])] {
+                transport.update(table.cx, |t, cx| t.edit(repeat_of(bars), None, cx));
+                table.settle();
+                assert_eq!(
+                    table.bounds("play-notes"),
+                    before,
+                    "{what}, {width}x{height}"
+                );
+            }
+            transport.update(table.cx, |t, cx| t.edit(repeat_of(&some[..3]), None, cx));
+            table.settle();
+            table.click("passage-0");
+            assert_eq!(
+                table.bounds("play-notes"),
+                before,
+                "a passage, {width}x{height}"
+            );
+            table.click("passage-done");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_message_never_covers_a_key(cx: &mut TestAppContext) {
+        let mut table = Table::open_fixture(cx, "exercise-in-c.musicxml", &[]);
+        table.click("rail-leave");
+        let transport = table.transport();
+        for (width, height) in SIZES {
+            table.resize(width, height);
+            transport.update(table.cx, |t, cx| t.edit(repeat_of(&[0, 3]), None, cx));
+            table.settle();
+            table.click("passage-1-out");
+            let tall = table.screen.read_with(table.cx, |screen, _| {
+                screen.hands_board.get().expect("the keys are painted").tall
+            });
+            let keys = table.bounds("play-notes").bottom() - px(tall);
+            let message = table.bounds("play-message");
+            assert!(
+                message.bottom() <= keys,
+                "{width}x{height}: {message:?}, {keys:?}"
+            );
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_passage_is_added_up_to_the_most_and_past_it_the_grid_says_why(cx: &mut TestAppContext) {
+        let mut table = Table::open_on(cx, &[], true, piece(140));
+        on_his_own(&mut table, Playing::Both);
+        let transport = table.transport();
+        let short: Vec<usize> = (1..MOST_PASSAGES).map(|at| 2 * at + 3).collect();
+        transport.update(table.cx, |t, cx| t.edit(repeat_of(&short), None, cx));
+        table.cx.run_until_parked();
+        table.click("repeat-add");
+        assert_ne!(table.label("bars-why"), FULL);
+        table.click("bar-1");
+        assert_eq!(
+            passages_of(&mut table).len(),
+            MOST_PASSAGES,
+            "the last that can be"
+        );
+        assert_eq!(table.label("bars-why"), FULL);
+        let full = passages_of(&mut table);
+        table.click("bar-3");
+        assert_eq!(passages_of(&mut table), full, "one too many");
+        assert_eq!(table.label("bars-why"), FULL);
+    }
+
+    #[gpui_kit::test]
+    fn the_music_of_the_bars_chosen_has_its_own_name(cx: &mut TestAppContext) {
+        let mut table = Table::open_fixture(cx, "exercise-in-c.musicxml", &[]);
+        table.click("rail-leave");
+        table.click("repeat-choose");
+        table.click("bar-1");
+        assert_eq!(table.label("excerpt"), "The music of the bars you choose");
+        assert_eq!(table.label("bars-look"), "Bar 2");
+    }
+
+    #[gpui_kit::test]
+    fn an_edit_leaves_no_note_sounding_and_strikes_none_twice(cx: &mut TestAppContext) {
+        dressed(cx);
+        let home = tempfile::tempdir().unwrap();
+        let library = Library::at(home.path().join("library"));
+        library.import(&fixture("exercise-in-c.musicxml")).unwrap();
+        let output = Arc::new(Deviceless::default());
+        let mut table = Table::reopen_on(cx, home, output.clone());
+        table.plug(false);
+        on_his_own(&mut table, Playing::Both);
+        let transport = table.transport();
+        transport.update(table.cx, |t, cx| t.edit(repeat_of(&[0, 3, 5]), None, cx));
+        table.press("space");
+        table.sounds();
+        table.clock().seek_ms(0.);
+        let before = output.render(50);
+        assert!(!before.ringing.is_empty(), "a note sounds");
+        // Bars not played now, and the rounds: what sounds goes on.
+        transport.update(table.cx, |t, cx| {
+            t.edit(repeat_of(&[0, 5]), None, cx);
+            t.set_goal(Goal::Rounds(5), cx);
+        });
+        let after = output.render(10);
+        assert_eq!(
+            (after.ringing, after.struck),
+            (before.ringing, before.struck)
+        );
+        // The bar played: its notes are let go, those of the next one sound.
+        transport.update(table.cx, |t, cx| t.edit(repeat_of(&[5]), None, cx));
+        let mut ringing = output.render(10).ringing;
+        let mut due: Vec<u8> = transport.read_with(table.cx, |t, _| {
+            let timeline = &t.player().timeline;
+            let start = timeline.measure_start_ms(5).unwrap();
+            let there = |on: f64| (start - 1.0..start + 9.).contains(&on);
+            let notes = timeline.notes().iter().filter(|note| there(note.on_ms));
+            notes.map(|note| note.key).collect()
+        });
+        ringing.sort_unstable();
+        due.sort_unstable();
+        assert_eq!(ringing, due);
+    }
+
+    #[gpui_kit::test]
+    fn a_key_held_through_an_edit_and_let_go_after_is_no_mistake(cx: &mut TestAppContext) {
+        let mut table = repeating(cx);
+        table.press("space");
+        table.go_to(MEASURE + 500.);
+        for key in [73, 49] {
+            table.strike(key);
+        }
+        let (points, said) = (table.points(), judged(&mut table));
+        table.click("passage-2-out");
+        for key in [73, 49] {
+            let released = Played {
+                key,
+                velocity: 0,
+                at: table.clock().now(),
+            };
+            let screen = table.screen.clone();
+            screen.update(table.cx, |screen, cx| screen.on_played(released, cx));
+        }
+        table.tick();
+        assert_eq!((table.points(), judged(&mut table)), (points, said));
+    }
+
+    #[gpui_kit::test]
+    fn an_edit_of_other_bars_does_not_move_the_music(cx: &mut TestAppContext) {
+        let mut table = repeating(cx);
+        table.press("space");
+        table.go_to(MEASURE + 700.);
+        let before = table.clock().snapshot();
+        table.click("passage-2-out");
+        assert_eq!(table.clock().snapshot(), before);
+    }
+
+    #[gpui_kit::test]
     fn a_bar_added_and_a_passage_made_longer_are_played(cx: &mut TestAppContext) {
         let mut table = repeating(cx);
         table.click("repeat-add");
-        table.click(named("bar-3".to_owned()));
+        table.click(element("bar-3".to_owned()));
         table.click("bars-done");
         assert_eq!(passages_of(&mut table), [(1, 1), (3, 4), (7, 7)]);
         table.click("passage-0");
