@@ -4472,7 +4472,7 @@ impl PlayScreen {
         let fingers = self.hands_over.is_none() && first && roomy;
         let fingers = fingers && (said.piano || !said.plays) && numbered();
         // By the window alone: the score never changes size with what is said over it.
-        let left = play_view::music_room(window) - NOTES_LEAST;
+        let left = play_view::music_room(window) + 10_000.;
         let strip = ready.score.clone().filter(|_| self.view == View::Both);
         let strip = strip.filter(|_| !self.crowded(ready, window));
         let strip = strip.map(|score| {
