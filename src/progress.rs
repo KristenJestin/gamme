@@ -15,7 +15,12 @@
 //!     stand for the piece: the whole piece once, both hands, with the wait off. A score from a part of
 //!     the piece, from one hand, helped by the wait, or with notes played again (a loop, a way
 //!     back), would not compare with another. One kept
-//!     before both hands were asked for stays.
+//!     before both hands were asked for stays. The only hand of a piece written for one is all of it.
+//!   - `one_hand` is the same for one hand of a piece written for two: `{"right left": {"right": {"50":
+//!     1900}}}`. The first key is the hand each staff is given to, in order ([`OneHand`]): given to others,
+//!     the same hand has other notes, whose score would not compare; given back, its best is there again. It
+//!     is apart from `best`, which every version reads as that of all the notes, and what is read of a
+//!     progress elsewhere (`cli.rs`, `history.rs`) says nothing of it.
 //!   - `history` is every run that ended, oldest first, the last [`HISTORY`] of them: about
 //!     150 bytes a run, so 30 KB at most per piece.
 //!   - `ladder` is the steps passed of each passage, by its id (`passages.rs`), each step by its
@@ -39,9 +44,9 @@
 //!     something was judged in, as the score prints them, numbers that follow each other by the first
 //!     and the last. One goes with its run. Its session is not here: the session says it
 //!     (`sessions.rs`), and may be erased.
-//!   - Both are apart from what they tell of, for a version that does not know them: it writes them back
+//!   - The last three are apart from the rest, for a version that does not know them: it writes them back
 //!     as they were, where a key added to a run would be lost. In another shape, they say nothing and
-//!     stay so.
+//!     stay so: a best of one hand whose place it has is not kept.
 //! - **A change** reads the file, applies the run or the steps and writes it again, one at a time
 //!   whatever the process (`Store::change`): it holds a lock (`flock`) on the progress folder
 //!   itself, so no lock file is ever left, and the system frees it when its process dies. Reading
@@ -74,6 +79,7 @@ use serde_json::{Map, Value, json};
 
 use crate::practice::Playing;
 use crate::run_end::Summary;
+use crate::timeline::{Hand, PartHand};
 use crate::{config, library, paths, stars};
 
 /// The format this version writes.
@@ -139,7 +145,47 @@ impl Run {
 
     /// Whether its score is a candidate for the best of its speed (see the module).
     fn counts_for_best(&self) -> bool {
-        self.whole && self.both == Some(true) && !self.waited && self.score > 0 && self.speed > 0
+        self.both == Some(true) && self.compares()
+    }
+
+    /// Whether its score compares with others of the same notes and speed.
+    fn compares(&self) -> bool {
+        self.whole && !self.waited && self.score > 0 && self.speed > 0
+    }
+}
+
+/// One hand of a piece written for two, as its best scores are kept: by the hand each staff is given to,
+/// which says what its notes are.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OneHand {
+    hand: Hand,
+    rows: String,
+}
+
+impl OneHand {
+    /// None when `playing` is no hand alone. `rows` are the hands of the piece's parts, in order.
+    pub fn of(playing: Playing, rows: &[PartHand]) -> Option<Self> {
+        let hand = match playing {
+            Playing::Right => Hand::Right,
+            Playing::Left => Hand::Left,
+            Playing::Both | Playing::Listen => return None,
+        };
+        let rows = rows.iter().map(|row| match row {
+            PartHand::Right => "right",
+            PartHand::Left => "left",
+            PartHand::Split => "split",
+        });
+        Some(Self {
+            hand,
+            rows: rows.collect::<Vec<_>>().join(" "),
+        })
+    }
+
+    fn key(&self) -> &'static str {
+        match self.hand {
+            Hand::Right => "right",
+            Hand::Left => "left",
+        }
     }
 }
 
@@ -220,6 +266,32 @@ pub struct Outcome {
     pub before: Option<u64>,
     /// The piece's stars, its own among them.
     pub stars: u8,
+    /// What it did to the best of the only hand it was played with, in a piece written for two: the three
+    /// above are of all the notes.
+    pub one_hand: Option<Compared>,
+}
+
+/// A score beside the best kept of the same notes at the same speed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Compared {
+    /// The hand it was played with, when it is one of two.
+    pub hand: Option<Hand>,
+    /// The best before it.
+    pub before: Option<u64>,
+    /// Whether it beat that one: the first beats nothing.
+    pub new_best: bool,
+}
+
+impl Outcome {
+    /// What its score is compared with; none when no best is kept of such a run.
+    pub fn compared(&self) -> Option<Compared> {
+        let whole = self.counted.then_some(Compared {
+            hand: None,
+            before: self.before,
+            new_best: self.new_best,
+        });
+        whole.or(self.one_hand)
+    }
 }
 
 /// A warm-up's result: how many notes were right the first time, of how many.
@@ -571,15 +643,70 @@ impl Progress {
         How::parse(ways[before])
     }
 
-    /// [`Progress::add`], with how the run was played when that is known.
-    fn add_played(&mut self, run: Run, how: Option<&How>) -> Outcome {
+    /// The best score kept of `hand`, or of all the notes without one, at `speed` percent.
+    pub fn best_of(&self, hand: Option<&OneHand>, speed: u32) -> Option<u64> {
+        match hand {
+            Some(hand) => {
+                let speed = speed.to_string();
+                self.aside(["one_hand", &hand.rows, hand.key(), &speed])?
+                    .as_u64()
+            }
+            None => self.best.get(&speed).copied(),
+        }
+    }
+
+    /// Those of `hand`, by their speed.
+    pub fn bests_of(&self, hand: &OneHand) -> BTreeMap<u32, u64> {
+        let kept = self.held.extra.get("one_hand");
+        let kept = kept.and_then(|kept| kept.get(&hand.rows)?.get(hand.key())?.as_object());
+        let bests = kept.into_iter().flatten();
+        bests
+            .filter_map(|(speed, best)| Some((speed.parse().ok()?, best.as_u64()?)))
+            .collect()
+    }
+
+    /// [`Progress::add`], and the best of `hand` when the run was played with it alone.
+    pub fn add_with(&mut self, run: Run, hand: Option<&OneHand>) -> Outcome {
+        let one_hand = hand.and_then(|hand| self.compare_with(&run, hand));
+        Outcome {
+            one_hand,
+            ..self.add(run)
+        }
+    }
+
+    /// `run` beside the best of `hand`, which it becomes when it beats it. None when it is no candidate, or
+    /// when another version has something else in its place.
+    fn compare_with(&mut self, run: &Run, hand: &OneHand) -> Option<Compared> {
+        if run.both != Some(false) || !run.compares() {
+            return None;
+        }
+        let speed = run.speed.to_string();
+        let path = ["one_hand", &hand.rows, hand.key(), &speed];
+        let before = match self.aside(path) {
+            Some(kept) => Some(kept.as_u64()?),
+            None => None,
+        };
+        if before.is_none_or(|before| run.score > before) {
+            self.keep_aside(path, Some(run.score.into()));
+            // Not where something else is on the way.
+            self.aside(path)?;
+        }
+        Some(Compared {
+            hand: Some(hand.hand),
+            before,
+            new_best: before.is_some_and(|before| run.score > before),
+        })
+    }
+
+    /// [`Progress::add_with`], with how the run was played when that is known.
+    fn add_played(&mut self, run: Run, how: Option<&How>, hand: Option<&OneHand>) -> Outcome {
         let way = how.map(|how| {
             json!({
                 "at": run.at, "speed": run.speed, "score": run.score,
                 "hands": how.hands, "bars": how.packed(),
             })
         });
-        let outcome = self.add(run);
+        let outcome = self.add_with(run, hand);
         if let Some(way) = way {
             let ways = self.held.extra.entry("ways");
             if let Value::Array(ways) = ways.or_insert_with(|| json!([])) {
@@ -657,6 +784,7 @@ impl Progress {
             counted: run.counts_for_best(),
             before: self.best.get(&run.speed).copied(),
             stars: self.stars.max(run.stars),
+            one_hand: None,
         };
         self.stars = self.stars.max(run.stars);
         if run.counts_for_best() {
@@ -897,13 +1025,20 @@ impl Store {
     /// [`Store::record_played`], how it was played being unknown.
     #[cfg(test)]
     pub fn record(&self, id: &str, run: Run) -> io::Result<Outcome> {
-        self.record_played(id, run, None)
+        self.record_played(id, run, None, None)
     }
 
-    /// Adds a run to a piece's progress and keeps it, with how it was played when that is known: what it
-    /// did to the progress as the file had it then, whichever process wrote it. Blocking.
-    pub fn record_played(&self, id: &str, run: Run, how: Option<&How>) -> io::Result<Outcome> {
-        self.change(id, |progress| progress.add_played(run, how))
+    /// Adds a run to a piece's progress and keeps it, with how it was played when that is known, and `hand`
+    /// when it was played with one alone: what it did to the progress as the file had it then, whichever
+    /// process wrote it. Blocking.
+    pub fn record_played(
+        &self,
+        id: &str,
+        run: Run,
+        how: Option<&How>,
+        hand: Option<&OneHand>,
+    ) -> io::Result<Outcome> {
+        self.change(id, |progress| progress.add_played(run, how, hand))
     }
 
     /// [`Store::pass_steps_at`], no time being known.
@@ -1168,6 +1303,7 @@ mod tests {
                 counted: true,
                 before: None,
                 stars: 1,
+                one_hand: None,
             }
         );
         // A restart: a store opened again on the same folder.
@@ -1249,12 +1385,12 @@ mod tests {
         let printed = ["0", "1", "2", "3", "3a", "4", "5", "1", "007", "9"];
         let left = how(Playing::Left, &printed);
         store
-            .record_played(ID, run(50, 2_300, 1), Some(&left))
+            .record_played(ID, run(50, 2_300, 1), Some(&left), None)
             .unwrap();
         store.record(ID, run(50, 2_400, 1)).unwrap();
         let both = how(Playing::Both, &["1"]);
         store
-            .record_played(ID, run(75, 900, 1), Some(&both))
+            .record_played(ID, run(75, 900, 1), Some(&both), None)
             .unwrap();
         let load = || Store::at(&home.path().join("state/gamme")).load(ID);
         let progress = load();
@@ -1264,7 +1400,7 @@ mod tests {
         assert_eq!(progress.history.len(), 3);
         for score in 0..HISTORY as u64 {
             store
-                .record_played(ID, run(100, score, 1), Some(&both))
+                .record_played(ID, run(100, score, 1), Some(&both), None)
                 .unwrap();
         }
         let ways = load().held.extra["ways"].as_array().unwrap().len();
@@ -1276,7 +1412,9 @@ mod tests {
         let (_home, store) = state();
         let ways = [how(Playing::Left, &["1"]), how(Playing::Right, &["2"])];
         for way in &ways {
-            store.record_played(ID, run(50, 100, 1), Some(way)).unwrap();
+            store
+                .record_played(ID, run(50, 100, 1), Some(way), None)
+                .unwrap();
         }
         let progress = store.load(ID);
         assert_eq!([0, 1].map(|at| progress.how(at).unwrap()), ways);
@@ -1361,7 +1499,7 @@ mod tests {
             .keep_readings_at(ID, vec![(&of, best, Some(NEW_YEAR))])
             .unwrap();
         store
-            .record_played(ID, run(50, 2_300, 1), Some(&left))
+            .record_played(ID, run(50, 2_300, 1), Some(&left), None)
             .unwrap();
         let mut written = written_by_the_one_before(held(&store));
         put(&store, &written);
@@ -1393,7 +1531,7 @@ mod tests {
         store.pass_steps_at(ID, [(&new, Some(NEW_YEAR))]).unwrap();
         let both = how(Playing::Both, &["1"]);
         store
-            .record_played(ID, run(50, 10, 0), Some(&both))
+            .record_played(ID, run(50, 10, 0), Some(&both), None)
             .unwrap();
         let now = held(&store);
         assert_eq!(
@@ -1491,6 +1629,133 @@ mod tests {
         assert_eq!(progress.glance().top, None);
         progress.add(run(100, 900, 0));
         assert_eq!(progress.best, BTreeMap::from([(100, 900)]));
+    }
+
+    /// The hand of a piece on two staves, given as they are written.
+    fn hand(playing: Playing) -> OneHand {
+        OneHand::of(playing, &[PartHand::Right, PartHand::Left]).unwrap()
+    }
+
+    /// A run of one hand of two.
+    fn alone(speed: u32, score: u64) -> Run {
+        Run {
+            both: Some(false),
+            ..run(speed, score, 0)
+        }
+    }
+
+    /// A file of before them loses nothing, and what `best` means does not change.
+    #[test]
+    fn the_best_of_one_hand_is_kept_beside_those_of_a_progress_of_before() {
+        let (_home, store) = state();
+        put(&store, &as_before());
+        let right = hand(Playing::Right);
+        assert_eq!(store.load(ID).best_of(Some(&right), 50), None);
+        let record = |run: Run, playing: Playing| {
+            let hand = hand(playing);
+            store.record_played(ID, run, None, Some(&hand)).unwrap()
+        };
+        let first = record(alone(50, 1_900), Playing::Right);
+        assert!(
+            !first.counted && !first.new_best,
+            "it is not of all the notes"
+        );
+        let compared = |before, new_best, hand| {
+            Some(Compared {
+                hand: Some(hand),
+                before,
+                new_best,
+            })
+        };
+        assert_eq!(first.compared(), compared(None, false, Hand::Right));
+        // Each hand and each speed has its own.
+        record(alone(75, 700), Playing::Right);
+        record(alone(50, 300), Playing::Left);
+        let mut wanted = as_before();
+        wanted["one_hand"] =
+            json!({"right left": {"right": {"50": 1_900, "75": 700}, "left": {"50": 300}}});
+        let mut now = held(&store);
+        let history = now["history"].as_array_mut().unwrap();
+        assert_eq!(history.len(), 4);
+        history.truncate(1);
+        assert_eq!(now, wanted);
+
+        // Never lowered, and beaten by more alone.
+        let worse = record(alone(50, 1_900), Playing::Right).compared();
+        assert_eq!(worse, compared(Some(1_900), false, Hand::Right));
+        let better = record(alone(50, 2_000), Playing::Right).compared();
+        assert_eq!(better, compared(Some(1_900), true, Hand::Right));
+        let progress = store.load(ID);
+        assert_eq!(progress.trouble(), None);
+        let bests = progress.bests_of(&right);
+        assert_eq!(bests, BTreeMap::from([(50, 2_000), (75, 700)]));
+        assert_eq!(progress.best_of(Some(&right), 50), Some(2_000));
+        assert_eq!(progress.best_of(None, 50), Some(2_300));
+        assert_eq!(progress.best, BTreeMap::from([(50, 2_300)]));
+        assert_eq!(progress.glance().top, Some((50, 2_300)));
+    }
+
+    #[test]
+    fn no_other_run_sets_the_best_of_one_hand() {
+        let mut progress = Progress::default();
+        let right = hand(Playing::Right);
+        let part = Run {
+            whole: false,
+            ..alone(50, 900)
+        };
+        let waited = Run {
+            waited: true,
+            ..alone(50, 900)
+        };
+        // The last has every note of the piece: it is written for that hand alone.
+        for other in [part, waited, alone(50, 0), run(50, 900, 1)] {
+            assert_eq!(progress.add_with(other, Some(&right)).one_hand, None);
+        }
+        assert_eq!(progress.bests_of(&right), BTreeMap::new());
+        assert_eq!(progress.best_of(None, 50), Some(900));
+        assert_eq!(progress.add_with(alone(50, 900), None).one_hand, None);
+    }
+
+    #[test]
+    fn a_hand_given_other_staves_has_other_notes_and_its_best_is_back_with_them() {
+        use PartHand::{Left, Right, Split};
+        let mut progress = Progress::default();
+        let of = |rows: &[PartHand]| OneHand::of(Playing::Right, rows).unwrap();
+        let (before, after) = (of(&[Right, Left]), of(&[Split, Left]));
+        progress.add_with(alone(50, 900), Some(&before));
+        assert_eq!(progress.best_of(Some(&after), 50), None);
+        progress.add_with(alone(50, 100), Some(&after));
+        assert_eq!(progress.best_of(Some(&after), 50), Some(100));
+        assert_eq!(progress.best_of(Some(&before), 50), Some(900));
+        assert_eq!(OneHand::of(Playing::Both, &[Right]), None);
+    }
+
+    #[test]
+    fn an_older_gamme_and_a_later_one_keep_the_best_of_one_hand_as_it_was() {
+        let (_home, store) = state();
+        let right = hand(Playing::Right);
+        store
+            .record_played(ID, alone(50, 1_900), None, Some(&right))
+            .unwrap();
+        let written = written_by_the_one_before(held(&store));
+        put(&store, &written);
+        assert_eq!(store.load(ID).best_of(Some(&right), 50), Some(1_900));
+        // What a later one put there is not known here, and is not written over.
+        for later in [
+            json!({"right left": {"right": {"50": [1_900, "gold"]}}}),
+            json!({"right left": "none"}),
+            json!([1, 2]),
+        ] {
+            let mut holds = written.clone();
+            holds["one_hand"] = later.clone();
+            put(&store, &holds);
+            let outcome = store.record_played(ID, alone(50, 9_000), None, Some(&right));
+            assert_eq!(outcome.unwrap().one_hand, None, "{later}");
+            assert_eq!(held(&store)["one_hand"], later);
+            let progress = store.load(ID);
+            assert_eq!(progress.bests_of(&right), BTreeMap::new());
+            assert_eq!(progress.trouble(), None);
+        }
     }
 
     /// The run of these judgements (the grade, whether it was timed), a note each but for a wrong

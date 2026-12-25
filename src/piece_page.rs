@@ -33,7 +33,7 @@ use crate::play_parts::{Choices, One, ink, narrow};
 use crate::play_screen::HANDS_UNFIT;
 use crate::play_view::hands_words;
 use crate::practice::{Choice, Playing, SPEEDS};
-use crate::progress::Progress;
+use crate::progress::{OneHand, Progress};
 use crate::run_end::star_icons;
 use crate::shelf::Shelf;
 use crate::shelf_view::is_narrow;
@@ -174,13 +174,9 @@ fn speed_words(speed: u32) -> String {
     }
 }
 
-/// The best scores of the whole piece, a line for each speed: "Both hands, half speed: 30 100 points.".
-fn best_lines(best: &BTreeMap<u32, u64>, has: [bool; 2]) -> Vec<String> {
-    let playing = match has {
-        [true, false] => Playing::Right,
-        [false, true] => Playing::Left,
-        _ => Playing::Both,
-    };
+/// The best scores of the whole piece with these hands, a line for each speed: "Both hands, half speed:
+/// 30 100 points.".
+fn best_lines(playing: Playing, best: &BTreeMap<u32, u64>) -> Vec<String> {
     let hands = hands_words(playing, false);
     let line = |(speed, score): (&u32, &u64)| {
         format!(
@@ -695,17 +691,35 @@ impl PiecePage {
         Some(card.into_any_element())
     }
 
-    /// The best scores of the piece; nothing is said of them before they are read.
-    fn bests(&self, has: [bool; 2], piano: bool, cx: &App) -> AnyElement {
-        let p = palette(cx);
-        let lines = match (piano, &self.progress) {
-            (false, _) => vec!["Connect a piano to have a score.".to_owned()],
-            (true, None) => Vec::new(),
-            (true, Some(progress)) if progress.best.is_empty() => {
-                vec!["None yet. Play the whole piece to its end, without the wait.".to_owned()]
-            }
-            (true, Some(progress)) => best_lines(&progress.best, has),
+    /// The best scores of the piece, for each hand of a piece written for two, then for both.
+    fn best_scores(&self, progress: &Progress, standing: Option<&Standing>) -> Vec<String> {
+        let whole = match hands(standing) {
+            [true, false] => Playing::Right,
+            [false, true] => Playing::Left,
+            _ => Playing::Both,
         };
+        let rows = standing.map(|standing| self.hands_given(standing));
+        let mut lines = Vec::new();
+        for playing in [Playing::Right, Playing::Left] {
+            let rows = rows.as_ref().filter(|_| whole == Playing::Both);
+            if let Some(hand) = rows.and_then(|rows| OneHand::of(playing, rows)) {
+                lines.extend(best_lines(playing, &progress.bests_of(&hand)));
+            }
+        }
+        lines.extend(best_lines(whole, &progress.best));
+        lines
+    }
+
+    /// What is said of them; nothing before they are read.
+    fn bests(&self, standing: Option<&Standing>, piano: bool, cx: &App) -> AnyElement {
+        let p = palette(cx);
+        let progress = self.progress.as_ref().filter(|_| piano);
+        let mut lines = progress.map_or_else(Vec::new, |it| self.best_scores(it, standing));
+        if !piano {
+            lines.push("Connect a piano to have a score.".to_owned());
+        } else if progress.is_some() && lines.is_empty() {
+            lines.push("None yet. Play the whole piece to its end, without the wait.".to_owned());
+        }
         let lines = lines.into_iter().enumerate().map(|(at, line)| {
             div()
                 .id(SharedString::from(format!("piece-best-{at}")))
@@ -857,7 +871,7 @@ impl Render for PiecePage {
             .child(guide)
             .child(repeat);
         let rows = standing.as_ref().and_then(|it| self.rows(it, cx));
-        let bests = self.bests(has, piano, cx);
+        let bests = self.bests(standing.as_ref(), piano, cx);
         let stars = self.stars(window, cx);
 
         div()
@@ -922,7 +936,7 @@ mod tests {
     use crate::library::Piece;
     use crate::piano_here::{self, PianoHere};
     use crate::practice::{Choice, Playing};
-    use crate::progress::Run;
+    use crate::progress::{OneHand, Run};
     use crate::repositories::testing::World;
     use crate::shelf::Shelf;
     use crate::theme;
@@ -1250,6 +1264,36 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn each_hand_has_its_best_scores_while_it_has_the_same_rows(cx: &mut TestAppContext) {
+        use PartHand::{Left, Right};
+        let mut shown = page(EIGHT_BARS, &[], &[(50, 30_100, 1)], true, cx);
+        let id = shown.kept().id;
+        let hand = OneHand::of(Playing::Right, &[Right, Left]).unwrap();
+        let alone = Run {
+            both: Some(false),
+            ..run((50, 21_450, 0))
+        };
+        let store = shown.world.store();
+        store.record_played(&id, alone, None, Some(&hand)).unwrap();
+        let page = shown.page.clone();
+        shown.cx.update(|window, cx| {
+            page.update(cx, |page, cx| page.enter(window, cx));
+        });
+        shown.settle();
+        let right = "Right hand, half speed: 21\u{202f}450 points.";
+        let both = "Both hands, half speed: 30\u{202f}100 points.";
+        assert_eq!(shown.label("piece-best-0"), right);
+        assert_eq!(shown.label("piece-best-1"), both);
+        // Other rows are other notes.
+        shown.click("piece-row-0-split");
+        shown.settle();
+        assert_eq!(shown.label("piece-best-0"), both);
+        shown.click("piece-row-0-right");
+        shown.settle();
+        assert_eq!(shown.label("piece-best-0"), right);
+    }
+
+    #[gpui_kit::test]
     fn a_row_given_to_another_hand_is_kept_and_changes_the_hands_there_are(
         cx: &mut TestAppContext,
     ) {
@@ -1433,19 +1477,14 @@ mod tests {
     }
 
     #[test]
-    fn the_best_scores_are_told_by_hand_and_speed() {
+    fn the_best_scores_are_told_by_speed() {
         let best = BTreeMap::from([(25, 900), (100, 21_450)]);
         assert_eq!(
-            best_lines(&best, [true, true]),
+            best_lines(Playing::Left, &best),
             [
-                "Both hands, 25 % speed: 900 points.",
-                "Both hands, full speed: 21\u{202f}450 points."
+                "Left hand, 25 % speed: 900 points.",
+                "Left hand, full speed: 21\u{202f}450 points."
             ]
-        );
-        // The only hand of a piece written for one.
-        assert_eq!(
-            best_lines(&best, [false, true])[0],
-            "Left hand, 25 % speed: 900 points."
         );
     }
 }

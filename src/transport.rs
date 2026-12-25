@@ -61,6 +61,7 @@ use crate::midi_in::{MidiIn, Played};
 use crate::passage_change::{Change, Watch};
 use crate::player::{Player, Sound};
 use crate::practice::{self, Choice, Playing, Practice};
+use crate::progress::OneHand;
 use crate::repeat::{Count, Goal, Passages, Repeat};
 use crate::rounds::Rounds;
 use crate::run_end::{self, Summary};
@@ -179,8 +180,14 @@ pub fn unwritten(cx: &App) -> Vec<async_channel::Receiver<()>> {
 }
 
 /// A run ended and its end was made: said once, for the play screen to keep it with the piece
-/// (`progress.rs`), as the recorder says it, and to be announced.
-pub struct Ended(pub Summary, pub sessions::Over, pub What);
+/// (`progress.rs`), as the recorder says it, and to be announced; and the hand it was played with, when it
+/// was one of two.
+pub struct Ended(
+    pub Summary,
+    pub sessions::Over,
+    pub What,
+    pub Option<OneHand>,
+);
 
 impl EventEmitter<Choice> for Transport {}
 impl EventEmitter<Ended> for Transport {}
@@ -940,7 +947,7 @@ impl Transport {
         let over = recorder.map_or_else(sessions::Over::unrecorded, Recorder::run_over);
         // It has judgements: looked at above.
         if let Some(announced) = announced {
-            cx.emit(Ended(summary.clone(), over, announced));
+            cx.emit(Ended(summary.clone(), over, announced, self.one_hand()));
         }
         self.end = Some(End {
             summary,
@@ -1603,11 +1610,16 @@ impl Transport {
         }
     }
 
+    /// The hand he plays, when the piece has notes for the other too: its best scores are apart.
+    pub fn one_hand(&self) -> Option<OneHand> {
+        let judge = self.judge.as_ref().filter(|judge| !judge.both())?;
+        OneHand::of(judge.playing(), &self.player.timeline.hands())
+    }
+
     /// The speed the run's score is kept under, the slowest it was played at; none once it was played
-    /// with the wait on, a note came again or one was passed over, or when he does not play every note:
-    /// no best score is kept of that.
+    /// with the wait on, or a note came again or one was passed over: no best score is kept of that.
     pub fn best_speed(&self) -> Option<u32> {
-        let judge = self.judge.as_ref().filter(|judge| judge.both())?;
+        let judge = self.judge.as_ref()?;
         let run = judge.run();
         let waits = self.player.clock.wait() != Wait::Off;
         if waits || run.waited() || run.again() || judge.skipped() {
@@ -3472,7 +3484,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn one_hand_of_two_played_to_the_end_sets_no_best_score(cx: &mut TestAppContext) {
+    fn one_hand_of_two_played_to_the_end_sets_its_own_best_score_alone(cx: &mut TestAppContext) {
         let in_turn = |n: usize| match n % 2 {
             0 => Hand::Right,
             _ => Hand::Left,
@@ -3487,7 +3499,15 @@ mod tests {
             t.look(cx);
             let summary = t.end().expect("the run has its end").0;
             assert_eq!(summary.struck, (5, 5), "all of his hand");
-            assert_no_best(10, t);
+            let run = Run::of(summary, 1_700_000_000);
+            let (outcome, best) = kept_over(10, t);
+            assert_eq!((best, outcome.counted), (10, false));
+            assert_eq!(t.best_speed(), Some(100));
+            let hand = t.one_hand().expect("it is one of two");
+            let mut progress = progress::Progress::default();
+            let kept = progress.add_with(run.clone(), Some(&hand)).one_hand;
+            assert!(kept.is_some_and(|kept| kept.hand == Some(Hand::Right)));
+            assert_eq!(progress.best_of(Some(&hand), 100), Some(run.score));
         });
     }
 

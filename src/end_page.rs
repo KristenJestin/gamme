@@ -25,6 +25,7 @@ use crate::progress::Outcome;
 use crate::run_end::{Faults, MOST_MISSED, Summary, measure_name};
 use crate::stars;
 use crate::tally::grouped;
+use crate::timeline::Hand;
 use crate::top_bar::TopBar;
 
 /// What the page asks.
@@ -156,22 +157,27 @@ fn hard(summary: &Summary, names: &[impl AsRef<str>]) -> Option<(Hard, usize)> {
     Some((Hard { title, share }, bars.len()))
 }
 
-/// The line under the points: what they are beside the best score, or why they are not.
+/// The line under the points: what they are beside the best score of the same hand and speed, or why they
+/// are not.
 fn line(summary: &Summary, kept: Option<&Outcome>) -> String {
     let (score, speed) = (summary.standing.score, at_speed(summary.feat.speed));
     let Some(kept) = kept else {
         return format!("You played it {speed}.");
     };
-    if !kept.counted {
+    let Some(compared) = kept.compared() else {
         return match () {
             () if score == 0 => "Play it again whenever you like.",
             () if summary.feat.waited => "A best score is kept when the music does not wait.",
-            () if !summary.both => "A best score is kept when you play both hands.",
             () => "A best score is kept for the whole piece, from its first note.",
         }
         .to_owned();
-    }
-    match kept.before {
+    };
+    let speed = match compared.hand {
+        Some(Hand::Right) => format!("{speed} with the right hand"),
+        Some(Hand::Left) => format!("{speed} with the left hand"),
+        None => speed,
+    };
+    match compared.before {
         None => format!("Your first score {speed}."),
         Some(best) if score > best => format!(
             "{} more than your last best, {speed}.",
@@ -278,7 +284,9 @@ impl Played {
         }
 
         // The star after the one this run earned, at the speed it asks.
-        let beaten = kept.is_none_or(|kept| kept.before.is_none_or(|best| score > best));
+        let compared = kept.and_then(Outcome::compared);
+        let before = compared.and_then(|compared| compared.before);
+        let beaten = before.is_none_or(|best| score > best);
         let next = (summary.stars > 0 && summary.stars == stars && stars < reward.most)
             .then(|| stars::SPEEDS[usize::from(stars)]);
         let faster = next
@@ -312,7 +320,7 @@ impl Played {
         };
         Self {
             stars: reward,
-            new_best: kept.is_some_and(|kept| kept.new_best),
+            new_best: compared.is_some_and(|compared| compared.new_best),
             title: match score {
                 0 => "That was the whole piece".to_owned(),
                 score => format!("{} points", grouped(score)),
@@ -842,10 +850,11 @@ mod tests {
     use crate::judge::{Grade, Judgement};
     use crate::main_button::testing::one_height;
     use crate::practice::Playing;
-    use crate::progress::Outcome;
+    use crate::progress::{Compared, Outcome};
     use crate::run_end::Summary;
     use crate::stars;
     use crate::theme;
+    use crate::timeline::Hand;
 
     use Grade::{Late, Missed, Perfect, Wrong};
 
@@ -890,6 +899,7 @@ mod tests {
             counted: true,
             before,
             stars: stars.max(summary.stars),
+            one_hand: None,
         }
     }
 
@@ -930,6 +940,44 @@ mod tests {
         );
     }
 
+    /// Beside the best of that hand, though both hands have another.
+    #[test]
+    fn one_hand_alone_is_compared_with_its_own_best() {
+        let mut summary = summary(&run(0.5, &[(10, Missed), (12, Missed)]));
+        summary.both = false;
+        let score = summary.standing.score;
+        let end = |hand, before: Option<u64>| {
+            let kept = Outcome {
+                before: Some(1),
+                one_hand: Some(Compared {
+                    hand: Some(hand),
+                    before,
+                    new_best: before.is_some_and(|best| score > best),
+                }),
+                ..Outcome::default()
+            };
+            Played::of(&summary, &names(), Some(&kept), 0, None)
+        };
+        let first = end(Hand::Left, None);
+        assert!(!first.new_best);
+        assert_eq!(
+            first.line,
+            "Your first score at half speed with the left hand."
+        );
+        let beaten = end(Hand::Right, Some(score - 10));
+        assert!(beaten.new_best);
+        assert_eq!(
+            beaten.line,
+            "10 more than your last best, at half speed with the right hand."
+        );
+        let not = end(Hand::Right, Some(score + 10));
+        assert!(!not.new_best);
+        assert!(
+            not.line
+                .starts_with("Your best at half speed with the right hand is still ")
+        );
+    }
+
     #[test]
     fn a_run_no_best_score_is_kept_of_says_why() {
         let run = run(0.5, &[]);
@@ -941,7 +989,6 @@ mod tests {
             Played::of(&summary, &names(), Some(&none), 0, None).line
         };
         assert!(line(&|it| it.feat.waited = true).contains("does not wait"));
-        assert!(line(&|it| it.both = false).contains("both hands"));
         assert!(line(&|it| it.feat.whole = false).contains("the whole piece"));
         // A file opened from elsewhere: nothing is kept of it.
         let end = Played::of(&whole, &names(), None, 0, None);

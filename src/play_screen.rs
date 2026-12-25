@@ -134,7 +134,7 @@ use crate::play_parts::Message;
 use crate::play_view::{self, Act, Edit, Figures, OnAct, Panel};
 use crate::player::{self, Player};
 use crate::practice::{Choice, EARLY_MS, Playing, Practice};
-use crate::progress::{self, Best, Outcome, Progress, Run, Store};
+use crate::progress::{self, Best, OneHand, Outcome, Progress, Run, Store};
 use crate::rail::{self, Ask, Rail};
 use crate::repeat::{Edge, FULL, Goal, Passages, Repeat};
 use crate::run_end::{self, Summary};
@@ -1551,7 +1551,7 @@ impl PlayScreen {
             }
         });
         let ended = cx.subscribe(&transport, |this, _, ended: &Ended, cx| {
-            let saved = this.keep_run(&ended.0, &ended.1, cx);
+            let saved = this.keep_run(&ended.0, &ended.1, ended.3.clone(), cx);
             this.announce(Moment::now(), ended.2.clone(), saved, cx);
         });
         let flashes = transport.read(cx).flashes().clone();
@@ -2621,13 +2621,14 @@ impl PlayScreen {
         saved
     }
 
-    /// A run ended: added to the piece's progress, and kept off the main thread. What it did to
-    /// the progress kept (a new best) is what its end says, once it is; none for a file that is not
+    /// A run ended, played with one `hand` of two or not: added to the piece's progress, and kept off the
+    /// main thread. What it did to the progress kept (a new best) is what its end says, once it is; none for a file that is not
     /// a piece of the library, which keeps nothing. What it gives says that it is saved.
     fn keep_run(
         &mut self,
         summary: &Summary,
         over: &sessions::Over,
+        hand: Option<OneHand>,
         cx: &mut Context<Self>,
     ) -> Option<Receiver<()>> {
         self.outcome = None;
@@ -2637,7 +2638,7 @@ impl PlayScreen {
         let id = piece.id.clone();
         let run = Run::of(summary, over.at);
         let how = over.how.clone();
-        self.progress.add(run.clone());
+        self.progress.add_with(run.clone(), hand.as_ref());
         let Some(store) = self.store.clone() else {
             self.saved(Unsaved::Run);
             let said = "This run was not saved: Gamme found no home folder to keep it in.";
@@ -2649,7 +2650,7 @@ impl PlayScreen {
         self.save(
             Unsaved::Run,
             move || {
-                let kept = store.record_played(&id, run, how.as_ref());
+                let kept = store.record_played(&id, run, how.as_ref(), hand.as_ref());
                 if kept.is_ok() {
                     written.send(()).ok();
                 }
@@ -4040,8 +4041,9 @@ impl PlayScreen {
         let counted = counted.or_else(|| to_play.then(|| transport.earned()))?;
         let whole = !self.laddered(cx) && transport.practice().spans().is_empty();
         let speed = transport.best_speed().filter(|_| whole);
-        let best = speed.map(|speed| match self.progress.best.get(&speed) {
-            Some(&best) => play_view::Best::Of(best),
+        let hand = transport.one_hand();
+        let best = speed.map(|speed| match self.progress.best_of(hand.as_ref(), speed) {
+            Some(best) => play_view::Best::Of(best),
             None => play_view::Best::None,
         });
         Some(Figures {
@@ -7328,7 +7330,7 @@ mod tests {
         let transport = table.transport();
         let summary = transport.read_with(table.cx, |t, _| t.end().unwrap().0.clone());
         table.screen.update(table.cx, |screen, cx| {
-            screen.keep_run(&summary, &sessions::Over::unrecorded(), cx)
+            screen.keep_run(&summary, &sessions::Over::unrecorded(), None, cx)
         });
         table.quit();
         assert_eq!(table.store.load(&table.id).history.len(), 2);
@@ -8864,7 +8866,7 @@ mod tests {
         table.screen.update(table.cx, |screen, cx| {
             for store in stores {
                 screen.store = Some(store);
-                screen.keep_run(&summary, &sessions::Over::unrecorded(), cx);
+                screen.keep_run(&summary, &sessions::Over::unrecorded(), None, cx);
             }
         });
         table.cx.run_until_parked();
