@@ -5,8 +5,8 @@
 //! - **Nothing is missed between two answers**: what is played is written a little after it was, longer
 //!   when a write fails, so a file written since a moment counts as well as what it says happened since
 //!   ([`written`]). An answer says where the next question starts ([`Next`]).
-//! - **Nothing is guessed**: a run is kept without its session. Its time says which, when it can be of
-//!   one alone ([`session_of`]).
+//! - **Nothing is guessed**: a session says the runs that ended in it. One of an older Gamme does not: a
+//!   run's time says which it was, when it can be of one alone ([`session_of`]).
 
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
@@ -131,14 +131,25 @@ pub struct Span {
     pub name: String,
     pub from: u64,
     pub to: u64,
+    /// The runs it says ended in it, each by when, in seconds since the epoch.
+    pub runs: Vec<u64>,
+    /// Whether it was closed by a Gamme that says them: no other run ended in it.
+    pub says_all: bool,
 }
 
-/// The session of a run that ended at `ended` (seconds since the epoch, as it is kept): none when two
-/// may have it.
-pub fn session_of(spans: &[Span], ended: u64) -> Option<&Span> {
+/// The session of a run that ended at `ended` (seconds since the epoch, as it is kept), one of `count`
+/// kept that did: none when two may have it.
+pub fn session_of(spans: &[Span], ended: u64, count: usize) -> Option<&Span> {
+    let said = |it: &Span| it.runs.iter().filter(|run| **run == ended).count();
+    // One more kept than was said, any of them may be the one no session has.
+    if spans.iter().map(said).sum::<usize>() == count {
+        let mut those = spans.iter().filter(|it| said(it) > 0);
+        return those.next().filter(|_| those.next().is_none());
+    }
     let mut those = spans.iter().filter(|it| {
         let to = it.to.saturating_add(ENDS_WITHIN);
-        (it.from / 1_000..=to / 1_000).contains(&ended)
+        let is_within = (it.from / 1_000..=to / 1_000).contains(&ended);
+        is_within && (!it.says_all || said(it) > 0)
     });
     let first = those.next()?;
     those.next().is_none().then_some(first)
@@ -157,6 +168,10 @@ pub struct Way {
 /// How the run that ended at `ended` (seconds since the epoch) was played; none when the session, last
 /// `written` then, does not say which it was.
 pub fn way(session: &Session, written: Option<u64>, ended: u64) -> Option<Way> {
+    let mut said = session.runs.iter().filter(|(_, at)| *at == ended);
+    if let Some((run, _)) = said.next() {
+        return played(session, *run).filter(|_| said.next().is_none());
+    }
     // Its times leave out those the computer slept, and do not follow a clock that is set: they say
     // nothing of when a run was then, and its last write is not when its last line was told.
     let last = session.started.saturating_add(session.length);
@@ -169,7 +184,12 @@ pub fn way(session: &Session, written: Option<u64>, ended: u64) -> Option<Way> {
     let mut runs: BTreeSet<u32> = within.map(|note| note.run).collect();
     runs.extend(before.map(|note| note.run).max());
     let run = runs.pop_first().filter(|_| runs.is_empty())?;
+    played(session, run)
+}
 
+/// How the run `run` of a session was played, by its notes: none when nothing was judged in it.
+fn played(session: &Session, run: u32) -> Option<Way> {
+    let judged = || session.notes.iter().filter(|note| note.grade.is_some());
     let its = || judged().filter(|note| note.run == run);
     // Other hands are another run: those of its first note are its own.
     let first = its().map(|note| note.at).min()?;
@@ -310,6 +330,14 @@ mod tests {
         // The computer slept ten minutes meanwhile.
         assert_eq!(told(written + 600_000, 1_061), None);
         assert_eq!(way(&session, None, 1_061), None);
+        // It says which run it was, whatever its times: none here that something was judged in.
+        let says = |run: u32| Session {
+            runs: vec![(run, 1_061)],
+            ..session.clone()
+        };
+        let told = |run: u32| way(&says(run), None, 1_061).map(|way| (way.run, way.hands));
+        assert_eq!(told(1), Some((1, Playing::Left)));
+        assert_eq!(told(2), None);
     }
 
     #[test]
@@ -376,14 +404,44 @@ mod tests {
             name: name.to_owned(),
             from: from * 1_000,
             to: to * 1_000,
+            runs: Vec::new(),
+            says_all: false,
         };
         let spans = [span("a", 100, 200), span("b", 230, 300)];
-        let of = |ended: u64| session_of(&spans, ended).map(|it| it.name.as_str());
+        let of = |ended: u64| session_of(&spans, ended, 1).map(|it| it.name.as_str());
         assert_eq!(of(99), None);
         assert_eq!(of(100), Some("a"));
         assert_eq!(of(229), Some("a"));
         assert_eq!(of(240), None, "it may be the end of either");
         assert_eq!(of(261), Some("b"));
         assert_eq!(of(361), None);
+    }
+
+    #[test]
+    fn a_run_a_session_says_is_its_own_whatever_the_others_may_have() {
+        let span = |name: &str, runs: &[u64]| Span {
+            name: name.to_owned(),
+            from: 100_000,
+            to: 200_000,
+            runs: runs.to_vec(),
+            says_all: false,
+        };
+        let of = |spans: &[Span], count: usize| {
+            let it = session_of(spans, 150, count);
+            it.map(|it| it.name.clone())
+        };
+        let (a, b) = ("a".to_owned(), "b".to_owned());
+        assert_eq!(of(&[span("a", &[]), span("b", &[150])], 1), Some(b));
+        assert_eq!(of(&[span("a", &[150, 150]), span("b", &[])], 2), Some(a));
+        // Two windows end a run in the same second: which is which is not said.
+        assert_eq!(of(&[span("a", &[150]), span("b", &[150])], 2), None);
+        // One of the two runs kept is of neither, perhaps.
+        assert_eq!(of(&[span("a", &[150]), span("b", &[])], 2), None);
+        // One that says all of its runs, and not this one, has not it.
+        let closed = Span {
+            says_all: true,
+            ..span("a", &[])
+        };
+        assert_eq!(of(&[closed], 1), None);
     }
 }

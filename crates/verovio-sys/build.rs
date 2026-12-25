@@ -17,6 +17,15 @@ const LIBS: [&str; 4] = [
     "verovio_brotli",
 ];
 
+/// What the tests count, by its name in the archives: two notes compared, a MIDI event copied, over
+/// another or as a new one, and one added to its track from the bytes of another.
+const COUNTED: [&str; 4] = [
+    "_ZNK3vrv4Note16IsEnharmonicWithEPKS0_",
+    "_ZN3smf9MidiEventaSERKS0_",
+    "_ZN3smf9MidiEventC1ERKS0_",
+    "_ZN3smf8MidiFile8addEventEiiRSt6vectorIhSaIhEE",
+];
+
 /// Where Verovio's headers are, below its sources.
 const INCLUDES: [&str; 14] = [
     "include",
@@ -151,6 +160,11 @@ fn main() {
         println!("cargo:rustc-link-lib=static={lib}");
     }
     println!("cargo:rustc-link-lib=dylib=stdc++");
+    // `tests/numbers.rs` counts the calls of these, and passes them on. The tests' programs only: neither
+    // the library nor what is linked with it sees any of it.
+    for counted in COUNTED {
+        println!("cargo:rustc-link-arg-tests=-Wl,--wrap={counted}");
+    }
 
     for path in ["build.rs", "kept.rs", "src", "include", "verovio"] {
         println!("cargo:rerun-if-changed={path}");
