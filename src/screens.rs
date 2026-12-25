@@ -1306,7 +1306,7 @@ mod tests {
         };
         let before = said(cx);
         assert!(before[0].contains("bars 2 to 4"), "{before:?}");
-        assert!(before[1].contains("left hand"), "{before:?}");
+        assert!(before[1].starts_with("Put your left "), "{before:?}");
         assert!(before[2].contains("75"), "{before:?}");
 
         // Nothing of the play screen is another for one that arrives.
