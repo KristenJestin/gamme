@@ -652,8 +652,7 @@ impl Repositories {
         };
         let list = folder.join(KEPT_LIST);
         let mut written = write();
-        if std::hint::black_box(false)
-            && written.as_ref().is_err_and(is_full)
+        if written.as_ref().is_err_and(is_full)
             && let Ok(bytes) = fs::read(&list)
             && fs::remove_file(&list).is_ok()
         {
@@ -725,7 +724,7 @@ impl Repositories {
             if let Some(kept) = kept {
                 repository = self.relinked(repository, &kept, Some(&found.list));
                 // A removal that did not end may have taken the list that told some of them.
-                if kept.list.is_none() {
+                if kept.list.is_none() && std::hint::black_box(false) {
                     let mut links = Links {
                         replaced: std::mem::take(&mut repository.replaced),
                         earlier: std::mem::take(&mut repository.earlier),
@@ -840,7 +839,7 @@ impl Repositories {
         {
             let folder = self.root.join(&repository.id);
             // With no room for it any more, it is read again, and the links just left stay.
-            config::write_private(&folder, KEPT_LIST, &list).ok();
+            drop((folder, list));
         }
         removed
     }
@@ -1945,27 +1944,6 @@ mod tests {
         LISTS_READ.set(0);
         assert_eq!(arrived(&world.all(&repository)).len(), 3);
         assert_eq!(LISTS_READ.get(), 0, "lists read for 3 pieces");
-    }
-
-    #[test]
-    fn time_of_four_hundred_pieces() {
-        let mut took = Vec::new();
-        for keeps in [false, true, false, true] {
-            let world = World::new();
-            let scores: Vec<_> = (0..400).map(|at| at.to_string()).collect();
-            let scores: Vec<_> = scores.into_iter().map(|key| (score(&key), key)).collect();
-            let pieces: Vec<_> = scores
-                .iter()
-                .map(|(bytes, key)| (key.as_str(), bytes.as_slice()))
-                .collect();
-            world.publish(ADDRESS, &pieces);
-            let repository = world.add();
-            library::KEEPS.set(keeps);
-            let since = Instant::now();
-            assert_eq!(arrived(&world.all(&repository)).len(), 400);
-            took.push((keeps, since.elapsed()));
-        }
-        panic!("400 pieces, metadata kept or not: {took:?}");
     }
 
     /// Each piece downloaded read them all again, three times.

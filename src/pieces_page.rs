@@ -143,7 +143,7 @@ impl PiecesPage {
         })
         .detach();
         // The page of the piece takes its place.
-        cx.subscribe(&shelf, |this, _, _: &Play, cx| this.look_inside(false, cx))
+        cx.subscribe(&shelf, |this, _, _: &Play, cx| this.look_inside(true, cx))
             .detach();
         cx.subscribe(&shelf, |this, _, _: &Listen, cx| {
             this.look_inside(false, cx)
@@ -205,7 +205,11 @@ impl PiecesPage {
     fn find_last(&mut self, cx: &App) {
         let shelf = self.shelf.read(cx);
         let is_gone = |last: &String| !shelf.pieces.iter().any(|piece| piece.id == *last);
-        if !self.open || !self.settled || self.last.as_ref().is_some_and(is_gone) {
+        if std::hint::black_box(true)
+            || !self.open
+            || !self.settled
+            || self.last.as_ref().is_some_and(is_gone)
+        {
             let last = shelf.pieces.first();
             let last = last.filter(|piece| piece.last_played.is_some());
             self.last = last.map(|piece| piece.id.clone());
