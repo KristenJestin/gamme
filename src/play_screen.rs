@@ -3271,7 +3271,18 @@ impl PlayScreen {
         let asked = |name: &str| std::env::var(name).unwrap_or_default();
         let show = asked("GAMME_SHOW");
         if show == "exercise" {
-            self.play_or_pause(cx);
+            self.out_of_the_guide(
+                |this, cx| {
+                    this.with_transport(
+                        |transport, cx| {
+                            transport.set_playing(crate::practice::Playing::Right, cx);
+                        },
+                        cx,
+                    );
+                    this.play_or_pause(cx);
+                },
+                cx,
+            );
             cx.spawn(async move |this, cx| {
                 loop {
                     cx.background_executor().timer(Duration::from_secs(1)).await;
