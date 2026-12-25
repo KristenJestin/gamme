@@ -233,7 +233,7 @@ impl Effects {
 
     /// Whether a note glows while its key is held.
     pub fn glows(self) -> bool {
-        self.draws(Effect::Glow)
+        self.strength != Strength::Strong || self.draws(Effect::Glow)
     }
 
     /// How many pixels a key held down stands above its lowest, `ms` after it was struck: it goes

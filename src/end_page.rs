@@ -246,7 +246,10 @@ impl Played {
         known: u8,
         today: Option<(String, bool)>,
     ) -> Self {
-        let (score, feat) = (summary.standing.score, &summary.feat);
+        let (score, feat) = (
+            summary.standing.score + summary.standing.bonus,
+            &summary.feat,
+        );
         let stars = summary.stars.max(known);
         let stars = stars.max(kept.map_or(0, |kept| kept.stars));
         let reward = Stars::of(summary, stars);
@@ -273,7 +276,7 @@ impl Played {
             tiles.push(Tile {
                 id: "end-held",
                 figure: format!("+{}", grouped(summary.standing.bonus)),
-                words: "bonus for keys held".to_owned(),
+                words: "bonus for all the right keys that were held down".to_owned(),
             });
         }
 

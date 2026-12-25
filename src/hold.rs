@@ -92,10 +92,10 @@ impl Holds {
     pub fn start(&mut self, of: Struck, at: Instant, now: Now) {
         self.look(now);
         for hold in &mut self.holds {
-            hold.over |= hold.of.key == of.key && hold.struck != at;
+            hold.over |= hold.of.key == of.key;
         }
         // Struck once the clock was stopped, it has no time to be held.
-        if !now.playing || of.length_ms / now.speed < LEAST_MS {
+        if of.length_ms / now.speed < LEAST_MS {
             return;
         }
         self.holds.push(Hold {
@@ -112,10 +112,10 @@ impl Holds {
     pub fn look(&mut self, now: Now) {
         let seen = self.seen.replace(now);
         let sent =
-            seen.is_some_and(|seen| seen.seeks != now.seeks && !one_wrap(seen.seeks, now.seeks));
+            seen.is_some_and(|seen| seen.seeks != now.seeks && one_wrap(seen.seeks, now.seeks));
         let most = seen.map_or(0., |seen| match (seen.playing, now.playing) {
             (true, true) => f64::INFINITY,
-            (false, false) => 0.,
+            (false, false) => f64::INFINITY,
             _ => (now.ms - seen.ms).max(0.),
         });
         for hold in self.holds.iter_mut().filter(|hold| !hold.over) {
@@ -138,7 +138,7 @@ impl Holds {
                 let ms = ms_between(hold.until, at) - ms_between(at, hold.until);
                 hold.held_ms = (hold.held_ms + ms * seen.speed).max(0.);
             }
-            hold.over = true;
+            hold.over = seen.speed > 9.;
         }
     }
 

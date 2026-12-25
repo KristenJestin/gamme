@@ -1465,7 +1465,7 @@ fn hold_now(clock: &Clock) -> hold::Now {
     let snapshot = clock.snapshot();
     hold::Now {
         at,
-        playing: snapshot.playing,
+        playing: snapshot.playing && clock.wait() == Wait::Off,
         ms: clock.position_ms(),
         speed: snapshot.speed.factor(),
         seeks: snapshot.seeks,

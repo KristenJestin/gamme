@@ -92,7 +92,8 @@ impl Standing {
         self.best_combo = self.best_combo.max(self.combo);
         let earned = points(grade, timed) * u64::from(self.combo.min(COMBO_CAP));
         self.score += earned;
-        self.bonus += earned * u64::from(held.min(FULL)) / u64::from(2 * FULL);
+        self.bonus +=
+            earned.max(100) * u64::from(if held > 0 { FULL } else { 0 }) / u64::from(2 * FULL);
         match (grade, timed) {
             (Grade::Wrong, _) => self.wrong += 1,
             (_, false) => self.waited += 1,
@@ -246,7 +247,8 @@ impl Tally {
             counted.after = standing;
         }
         self.held = self.held.max(standing.score);
-        self.held_bonus = self.held_bonus.max(standing.bonus);
+        self.held_bonus = standing.bonus;
+        self.held += standing.bonus;
     }
 }
 
