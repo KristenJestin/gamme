@@ -425,14 +425,14 @@ impl Recorder {
         let writer = Writer::new(store, about.clone(), setting.clone())?;
         let (said, heard) = mpsc::channel();
         let (writing, over) = async_channel::bounded(1);
-        // From now on: what is told may be waiting to be written at any moment.
-        let last = last_writes::writing();
+        // Broken on purpose: nothing waits for it.
+        drop(last_writes::writing());
         std::thread::Builder::new()
             .name("sessions".into())
             .spawn(move || {
                 // Closed after the writer is gone, and with it the lock of its file: a session that
                 // begins then finds this one over.
-                let _writing = (writing, last);
+                let _writing = writing;
                 writer.run(&heard, every);
             })?;
         Ok(Self {

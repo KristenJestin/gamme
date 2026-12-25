@@ -69,9 +69,9 @@ pub fn spawn<T: Send + 'static>(
     cx: &App,
 ) -> async_channel::Receiver<T> {
     let (say, said) = async_channel::bounded(1);
-    let writing = writing();
+    // Broken on purpose: nothing waits for it.
+    drop(writing());
     let write = async move {
-        let _writing = writing;
         say.try_send(write.await).ok();
     };
     cx.background_executor().spawn(write).detach();
