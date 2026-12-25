@@ -36,6 +36,7 @@ use gpui_kit::*;
 use crate::clock::Spans;
 use crate::flash::{self, Flash, Inks};
 use crate::hand_view::Plan;
+use crate::piece_file::Kind;
 use crate::raster::{self, Sheet};
 use crate::score::{Area, Cursor, Measure, Moment, Placed, Score};
 use crate::score_fingers::{Hands, Numbers, Shown};
@@ -457,6 +458,8 @@ pub struct ScoreView {
     staves: Vec<PartHand>,
     /// The hand of each note, by its head.
     hands: HashMap<HeadKey, Hand>,
+    /// The other hand of a note both play, one of a beam that is stood for on another staff.
+    others: HashMap<HeadKey, Hand>,
     /// The hand the player does not play.
     quiet: Option<Hand>,
     /// Whether that hand does not sound either.
@@ -504,6 +507,7 @@ impl ScoreView {
             strip: false,
             staves: Vec::new(),
             hands: HashMap::new(),
+            others: HashMap::new(),
             quiet: None,
             silent: false,
             quiet_staves: Arc::default(),
@@ -549,8 +553,17 @@ impl ScoreView {
         cx: &mut Context<Self>,
     ) {
         self.staves = staves;
-        let notes = notes.into_iter();
-        self.hands = notes.map(|(head, hand)| (head_key(head), hand)).collect();
+        // In any other score, two hands in one place are two notes drawn there: it is the last one's.
+        let source = self.score.source();
+        let stands = source.is_some_and(|it| it.0 == Kind::Mei && it.1.contains("sameas"));
+        self.hands.clear();
+        self.others.clear();
+        for (head, hand) in notes {
+            let before = self.hands.insert(head_key(head), hand);
+            if let Some(before) = before.filter(|&before| stands && before != hand) {
+                self.others.insert(head_key(head), before);
+            }
+        }
         self.quiet_staves = quiet_staves(&self.staves, self.quiet);
         cx.notify();
     }
@@ -779,9 +792,12 @@ impl ScoreView {
                 continue;
             };
             let look = page.look.clone();
-            let hand = self.hands.get(&head_key(head)).copied();
+            let mut hand = self.hands.get(&head_key(head)).copied();
             if self.silent && hand.is_some() && hand == self.quiet {
-                continue;
+                let Some(&other) = self.others.get(&head_key(head)) else {
+                    continue;
+                };
+                hand = Some(other);
             }
             let ink = LitInk::from(hand.unwrap_or(Hand::Right)).of(&p).to_rgb();
             let same = |it: &Struck| it.head == head && it.ink == ink && it.look == look;
@@ -2618,6 +2634,46 @@ mod tests {
             });
             assert_eq!(lit, [true, !silent]);
         }
+    }
+
+    /// The beam is the right hand's, and what stands for it, two beats later, is the silent left hand's: its
+    /// first note is lit on its own beat, in the right hand's ink.
+    #[gpui_kit::test]
+    fn a_note_the_silent_hand_plays_too_is_lit_for_the_other(cx: &mut TestAppContext) {
+        let dance = include_str!("../tests/fixtures/short-dance.mei");
+        let (start, rest) = dance.split_once("<layer n=\"1\">").unwrap();
+        let (_, end) = rest.split_once("</staff>").unwrap();
+        let staff = r#"<staffDef n="1" lines="5" clef.shape="G" clef.line="2"/>"#;
+        let staves = format!("{staff}{}", staff.replace("n=\"1\"", "n=\"2\""));
+        let bar = r##"<layer n="1"><beam xml:id="o"><note xml:id="p" pname="d" oct="4" dur="8"/><note xml:id="q" pname="f" oct="4" dur="8"/></beam></layer></staff><staff n="2"><layer n="1"><space dur="2"/><beam sameas="#o"/></layer></staff>"##;
+        let piece = format!("{}{bar}{end}", start.replace(staff, &staves));
+        let folder = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(folder.path().join("gamme")));
+        let engraved = engraver.engrave_score(Kind::Mei, piece).unwrap();
+        let timeline =
+            Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap();
+        let score = Arc::new(Score::place(engraved).unwrap());
+        let first = score.head("p").unwrap();
+        let notes = timeline.notes().iter();
+        let notes: Vec<_> = notes
+            .filter_map(|note| Some((score.head(timeline.element(note)?)?, note.hand)))
+            .collect();
+        assert!(notes.contains(&(first, Hand::Left)));
+
+        let (view, _, cx) = shown(score, &Sent::default(), cx);
+        view.update(cx, |view, cx| {
+            view.set_hands(timeline.hands(), notes, cx);
+            view.set_quiet(Some(Hand::Left), cx);
+            view.set_silent(true, cx);
+        });
+        settle(cx);
+        let lit = view.read_with(cx, |view, cx| {
+            let right = LitInk::from(Hand::Right).of(&target_palette(cx)).to_rgb();
+            let struck = view.struck.iter();
+            let lit = struck.map(|struck| (struck.head == first, struck.ink == right));
+            lit.collect::<Vec<_>>()
+        });
+        assert_eq!(lit, [(true, true)]);
     }
 
     /// The piece's title, and the systems before and after, in the room over and under it.
