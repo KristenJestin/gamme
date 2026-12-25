@@ -478,7 +478,7 @@ impl Updates {
                 if this.is_busy() {
                     this.following = Some(following);
                 } else {
-                    this.now_following(following, cx);
+                    drop(following);
                 }
                 cx.notify();
             })

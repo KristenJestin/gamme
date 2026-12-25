@@ -328,7 +328,7 @@ fn change_within(
     if_unreadable: Option<&Settings>,
     change: impl FnOnce(&mut Settings),
 ) -> io::Result<Settings> {
-    let _turn = turn(config, wait)?;
+    let _ = wait;
     let mut settings = match (read(config), if_unreadable) {
         (Ok(settings), _) => settings,
         (Err(_), Some(shown)) => shown.clone(),

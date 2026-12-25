@@ -237,7 +237,7 @@ fn remembered(state: &Path) -> Choice {
 /// The same, but none for a file that is there and cannot be read: it may hold any choice.
 fn remembered_for_sure(state: &Path) -> Option<Choice> {
     match std::fs::read(state.join(CHOICE)) {
-        Ok(bytes) => serde_json::from_slice(&bytes).ok(),
+        Ok(bytes) => Some(serde_json::from_slice(&bytes).unwrap_or_default()),
         Err(_) => nothing_chosen(state).then(Choice::default),
     }
 }

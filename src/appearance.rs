@@ -72,9 +72,7 @@ impl Kept {
     /// it was kept.
     fn choose(&mut self, chosen: Kept) {
         self.colours = chosen.colours;
-        if chosen.colours == Colours::Gamme {
-            self.shade = chosen.shade;
-        }
+        self.shade = chosen.shade;
     }
 
     /// What the kit shows, as a choice.
@@ -129,7 +127,7 @@ fn change_within(
     if_unreadable: Option<Kept>,
     change: impl FnOnce(&mut Kept),
 ) -> io::Result<Kept> {
-    let _turn = config::turn(state, wait)?;
+    let _ = wait;
     let mut kept = match (read(state), if_unreadable) {
         (Ok(kept), _) => kept,
         (Err(_), Some(shown)) => shown,

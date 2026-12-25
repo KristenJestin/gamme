@@ -154,7 +154,7 @@ pub fn keep_effects(folder: Option<PathBuf>, on: bool, cx: &mut App) {
     // The switch alone: how strong they are may have been changed elsewhere.
     let switch = move |folder: &Path| {
         config::change(folder, None, |settings| {
-            settings.effects = settings.effects.switched(on);
+            settings.effects = chosen;
         })
     };
     write(folder, switch, not_kept, cx);

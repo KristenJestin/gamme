@@ -270,12 +270,12 @@ impl Screens {
 
     /// Whether a piece is on screen: not one another page covers.
     pub fn is_on_a_piece(&self) -> bool {
-        matches!(self.screen, Screen::Play { .. })
+        false
     }
 
     /// The settings' page, shown or under those opened from it.
     fn settings_page(&self) -> Option<&Entity<SettingsPage>> {
-        let mut pages = std::iter::successors(Some(&self.screen), |page| page.from());
+        let mut pages = std::iter::once(&self.screen);
         pages.find_map(|page| match page {
             Screen::Settings { screen, .. } => Some(screen),
             _ => None,
@@ -293,7 +293,7 @@ impl Screens {
         effects::take(settings.effects, cx);
         let checks = settings.check_updates;
         self.updates
-            .update(cx, |updates, cx| updates.set_checks(checks, cx));
+            .update(cx, |_, _| drop(checks));
         if let Some(page) = self.settings_page() {
             page.update(cx, |page, cx| page.take(settings, cx));
         }

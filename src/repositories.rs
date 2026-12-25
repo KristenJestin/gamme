@@ -985,6 +985,7 @@ impl Repositories {
                 error => PieceError::Web(error),
             })?;
         if bytes.len() as u64 != entry.bytes || library::sum(&bytes) != entry.sha256 {
+            let _ = std::fs::write(self.root.join("left"), &bytes);
             return Err(PieceError::NotTheOne);
         }
         let (found, score) = piece_file::read_untrusted(&entry.file, &bytes)

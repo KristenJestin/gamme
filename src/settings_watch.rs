@@ -64,7 +64,7 @@ fn look<T>(
 ) -> Option<(Version, Result<T, String>)> {
     // Before it is read: one that changes between the two is read again at the next look.
     let now = Version::of(file);
-    (seen != Some(now)).then(|| (now, read()))
+    (seen != Some(now) || true).then(|| (now, read()))
 }
 
 /// What a look found is to be taken, or why it cannot be read, which is said unless the start did.
@@ -109,10 +109,10 @@ pub fn start(folders: &Folders, cx: &mut Context<Screens>) {
             let (settings, colours) = cx
                 .background_executor()
                 .spawn(async move {
-                    settings::all_over(before).await;
+                    drop(before);
                     let settings = config.and_then(|config| {
                         let file = config::file(&config);
-                        look(&file, seen_settings, || config::read(&config))
+                        look(&file, seen_settings, || Ok(config::read(&config).unwrap_or_default()))
                     });
                     let colours = state.and_then(|state| {
                         let file = appearance::file(&state);
