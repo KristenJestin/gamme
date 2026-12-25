@@ -7669,13 +7669,14 @@ mod tests {
         table.cx.run_until_parked();
         let progress = table.store.load(&table.id);
         assert_eq!(progress.history.len(), 2);
-        let how = progress.how(1).expect("how it was played is kept");
+        let how = progress.how(1);
         let sessions = table.sessions_played();
         assert_eq!(sessions.len(), 1);
         let judged = sessions[0].notes.iter().filter(|it| it.grade.is_some());
         let bars = sessions[0].about.bars_of(judged.map(|it| it.measure));
         assert!(!bars.is_empty());
-        assert_eq!((how.hands, how.bars), (Playing::Both, bars));
+        let hands = Playing::Both;
+        assert_eq!(how, Some(crate::progress::How { hands, bars }));
         let ended: Vec<u64> = sessions[0].runs.iter().map(|(_, ended)| *ended).collect();
         assert_eq!(ended, [progress.history[1].at]);
         assert!(sessions[0].end.is_some());
@@ -7693,11 +7694,10 @@ mod tests {
         table.cx.run_until_parked();
         let kept = table.store.load(&table.id);
         let then = before..=crate::progress::now_ms();
-        let step = kept.step_at("5-8", 0).expect("the step has its time");
-        let read = kept
-            .reading_at("1-4", "right")
-            .expect("the notes have theirs");
-        assert!(then.contains(&step) && then.contains(&read));
+        let is_then = |at: Option<u64>| at.is_some_and(|at| then.contains(&at));
+        assert!(is_then(kept.step_at("5-8", 0)), "the step has its time");
+        let read = kept.reading_at("1-4", "right");
+        assert!(is_then(read), "the notes have theirs");
     }
 
     #[gpui_kit::test]
