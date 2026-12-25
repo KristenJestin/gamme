@@ -87,7 +87,7 @@ pub struct Exercise {
     pub hidden: bool,
     /// What a newer Gamme says of it.
     #[serde(flatten)]
-    extra: Map<String, Value>,
+    pub extra: Map<String, Value>,
 }
 
 /// What became of an exercise.
