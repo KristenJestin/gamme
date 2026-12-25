@@ -7,7 +7,8 @@
 //! asks. A piece is downloaded by its row, alone; several, of a repository or of a level, in one
 //! [`Job`], one at a time, which goes on whatever the screen.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsString;
 use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -15,7 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use gpui_design_system::{Toast, toast};
 use gpui_kit::{App, Context, EventEmitter};
 
-use crate::library::{Library, Piece};
+use crate::library::{Library, Piece, Version};
 use crate::piece_file;
 use crate::progress::{Glance, Store};
 use crate::repositories::{
@@ -98,8 +99,9 @@ pub struct Job {
     /// Those that were here at some time since it started, whatever they came from, but for one the
     /// player asked for again once it was removed.
     here: HashSet<Place>,
-    /// Those of `here` removed since, for its thread, which leaves them out when their turn comes, or
-    /// their file: for good, as one asked for again is downloaded alone.
+    /// Those of `here` removed since, and those the player opened before their turn, for its thread,
+    /// which leaves them out when their turn comes, or their file: for good, as one asked for again is
+    /// downloaded alone.
     gone: Arc<Mutex<HashSet<Place>>>,
     /// The way to stop each repository's part, for one that is removed meanwhile.
     parts: HashMap<String, Cancel>,
@@ -137,6 +139,8 @@ enum Then {
 struct Read {
     /// [`Library::changed_at`], just before the pieces were read.
     changed_at: Option<SystemTime>,
+    /// [`Library::versions`], just before them too.
+    versions: BTreeMap<OsString, Version>,
     pieces: Vec<Piece>,
     glances: HashMap<String, Glance>,
     begun: HashSet<Place>,
@@ -148,12 +152,13 @@ impl Read {
     /// What they hold now. It only reads, and is blocking.
     fn now(library: &Library, repositories: Option<&Repositories>, store: Option<&Store>) -> Self {
         // Before the pieces: a change made as they are read is seen at the next look.
-        let changed_at = library.changed_at();
+        let (changed_at, versions) = (library.changed_at(), library.versions());
         let mut pieces = library.list();
         pieces.iter_mut().for_each(clean);
         let repositories = repositories.map(|all| all.list()).unwrap_or_default();
         Self {
             changed_at,
+            versions,
             begun: store
                 .map(|store| begun(store, &repositories, &pieces))
                 .unwrap_or_default(),
@@ -220,6 +225,10 @@ pub struct Shelf {
     answered: usize,
     /// When the library's folder had last changed, as of that answer.
     changed_at: Option<SystemTime>,
+    /// Which metadata its pieces had, as of that answer.
+    versions: BTreeMap<OsString, Version>,
+    /// Whether what another window does inside a piece is looked for too ([`Shelf::look_inside`]).
+    looks_inside: bool,
     /// How many pieces a download put in place: an answer asked for before one may not know it.
     arrivals: usize,
     /// Whether the lists that are due are to be asked for, once the repositories are known.
@@ -319,6 +328,8 @@ impl Shelf {
             asked: 0,
             answered: 0,
             changed_at: None,
+            versions: BTreeMap::new(),
+            looks_inside: false,
             arrivals: 0,
             lists_due: true,
             jobs: 0,
@@ -328,6 +339,7 @@ impl Shelf {
     /// Puts what was read in place.
     fn put(&mut self, read: Read) {
         self.changed_at = read.changed_at;
+        self.versions = read.versions;
         self.pieces = read.pieces;
         self.glances = read.glances;
         self.begun = read.begun;
@@ -338,7 +350,7 @@ impl Shelf {
     }
 
     /// Reads the library again each time its folder is no longer as it was read: another window put a
-    /// piece there, or removed one.
+    /// piece there, or removed one. What it did inside a piece counts only while a page wants it.
     fn look(&self, cx: &mut Context<Self>) {
         let Some(library) = self.library.clone() else {
             return;
@@ -346,15 +358,24 @@ impl Shelf {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(LOOK_EVERY).await;
+                let Ok(inside) = this.update(cx, |this, _| this.looks_inside) else {
+                    break;
+                };
                 let library = library.clone();
-                let changed_at = cx
+                let (changed_at, versions) = cx
                     .background_executor()
-                    .spawn(async move { library.changed_at() })
+                    .spawn(async move {
+                        let versions = inside.then(|| library.versions());
+                        (library.changed_at(), versions)
+                    })
                     .await;
                 let looked = this.update(cx, |this, cx| {
                     // An answer on its way is waited for: asked for again each time, a slow one would
                     // never be the last.
-                    if this.answered == this.asked && this.changed_at != changed_at {
+                    let inside = versions
+                        .is_some_and(|versions| this.looks_inside && this.versions != versions);
+                    let changed = this.changed_at != changed_at || inside;
+                    if this.answered == this.asked && changed {
                         this.refresh(cx);
                     }
                 });
@@ -364,6 +385,13 @@ impl Shelf {
             }
         })
         .detach();
+    }
+
+    /// Whether what another window does inside a piece (it plays it, or gets its new file) is seen at
+    /// once too. Only for a page that lists the pieces, while it shows: each time the shelf changes, the
+    /// page of a piece reads it again, even under the play screen.
+    pub fn look_inside(&mut self, looks: bool) {
+        self.looks_inside = looks;
     }
 
     pub fn library(&self) -> Option<&Library> {
@@ -759,9 +787,19 @@ impl Shelf {
             }
             return;
         }
+        if then != Then::Nothing
+            && self.fetches.get(place) == Some(&Fetch::Waiting)
+            && !self.alone.contains_key(place)
+            && let Some(job) = &self.job
+        {
+            // Its turn among the others may be long to come: it is fetched now, alone, and they go on
+            // without it.
+            job.gone.lock().unwrap().insert(place.clone());
+            self.begin(place, then, Cancel::default(), cx);
+            return;
+        }
         if self.busy(place) || self.alone.contains_key(place) {
-            // It is for what was asked last, unless it only waits for its turn among others: it would
-            // open long after.
+            // It is for what was asked last.
             if then != Then::Nothing && self.fetches.get(place) == Some(&Fetch::Getting) {
                 self.thens.insert(place.clone(), then);
             }
@@ -2067,6 +2105,47 @@ mod tests {
             shelf.read_with(cx, |shelf, _| !shelf.is_downloading())
         });
         assert_eq!(*played.borrow(), ["Study 1"], "it was not opened, once");
+    }
+
+    /// "2" waits for its turn behind "1", which does not come.
+    #[gpui_kit::test]
+    fn a_piece_waiting_for_its_turn_opens_once_asked_for(cx: &mut TestAppContext) {
+        let mut world = World::new();
+        own(&world, &["1", "2"]);
+        // A window reads the list; the web is slow for the next one.
+        shelf(&world, cx);
+        world.forget_asked();
+        let slow = world.slow_down();
+        let _apart = Apart::new(cx);
+        let shelf = shelf(&world, cx);
+        let id = own_id(&shelf, cx);
+        let played = Rc::new(RefCell::new(Vec::new()));
+        let heard = played.clone();
+        cx.update(|cx| {
+            cx.subscribe(&shelf, move |_, Play(piece), _| {
+                heard.borrow_mut().push(piece.title.clone());
+            })
+            .detach();
+        });
+        let place = (id.clone(), "2".to_owned());
+        shelf.update(cx, |shelf, cx| shelf.download_all(&id, cx));
+        until(cx, |_| slow.waiting.load(Relaxed) == 1);
+        let fetch = shelf.update(cx, |shelf, cx| {
+            assert_eq!(shelf.fetch(&place), Some(&Fetch::Waiting));
+            shelf.open(&place, cx);
+            shelf.fetch(&place).cloned()
+        });
+        slow.answer();
+        until(cx, |cx| {
+            shelf.read_with(cx, |shelf, _| !shelf.is_downloading())
+        });
+        assert_eq!(*played.borrow(), ["Study 2"], "it was not opened, once");
+        assert_eq!(fetch, Some(Fetch::Getting), "it still waits for the others");
+        assert_eq!(world.asked().len(), 2, "it is fetched twice");
+        shelf.read_with(cx, |shelf, _| {
+            assert!(shelf.job.is_none());
+            assert_eq!(shelf.count(&id), (2, 2));
+        });
     }
 
     #[gpui_kit::test]
